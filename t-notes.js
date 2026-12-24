@@ -183,8 +183,8 @@ ok(/以「这一场：」开头/.test(gReq.user) && /先一句话说清到底发
 var gPart = m.buildRequest('note', rg, { seg: 2, from: 1, max: 6, names: nmz, mode: 'gloss' });
 var gOne = m.buildRequest('note', rg, { seg: 1, from: 1, max: 3, names: nmz, mode: 'gloss' });
 ok(!/这一场：/.test(gPart.user) && !/这一场：/.test(gOne.user) && /就只写一句不带「」的话说一声/.test(gOne.user), '讲解档：只读了其中几段的不要「这一场」');
-eq([palReq.min_tokens, gReq.min_tokens, palReq.mode, gReq.mode], [300 + 9 * 120, 600 + 9 * 200, 'pal', 'gloss'], '讲解档：讲解比感想长，回复长度留得更多');
-eq([m.tokensFor(3, 'gloss'), m.tokensFor(15, 'gloss'), m.tokensFor(15), m.tokensFor(15, 'pal')], [1200, 3600, 2100, 2100], '讲解档：一处按 200 算');
+eq([palReq.min_tokens, gReq.min_tokens, palReq.mode, gReq.mode], [300 + 9 * 120, 800 + 9 * 200, 'pal', 'gloss'], '讲解档：讲解比感想长，回复长度留得更多');
+eq([m.tokensFor(3, 'gloss'), m.tokensFor(15, 'gloss'), m.tokensFor(15), m.tokensFor(15, 'pal')], [1400, 3800, 2100, 2100], '讲解档：一处按 200 算');
 ok(m.noteFormat(15) === m.noteFormat(15, 'pal', true) && /挑 10 到 15 处，从头到尾都要划到/.test(m.noteFormat(15)) && /挑 1 到 3 处，宁少勿滥/.test(m.noteFormat(3)), '陪伴档：交货格式没变');
 var sg = m.defaultSettings(); sg.mode = 'gloss';
 var gAsk = m.buildRequest('ask', rg, { settings: sg, names: nmz, seg: 2, me: { id: 'm1', kind: 'me', seg: 2, text: '什么叫对赌' } });
@@ -216,6 +216,18 @@ var mdG = m.exportMarkdown([{ title: 't', name: '她', mes: 3, cursor: 0, segs: 
     { id: 'c', seg: 0, kind: 'note', quote: '茶杯转了半圈', s: 24, e: 30, text: '啊' }], closing: '捋完了', closing_g: 1 }], { user: '我', companion: '猫猫' });
 ok(/\*\*猫猫 讲\*\*：对赌是…/.test(mdG) && /\*\*猫猫 · 这一场\*\*：他逼她表态。/.test(mdG) && /\*\*猫猫 批\*\*：啊/.test(mdG) && /## 猫猫 把这一篇捋了一遍/.test(mdG), '两档：导出的笔记里也分得清');
 ok(/mg-mark-ta mg-mark-g/.test(m.markSegment(segG[0], m.rangesOf({ items: [{ id: 'a', seg: 0, kind: 'note', g: 1, s: 3, e: 8 }] }, 0))) && !/mg-mark-g/.test(m.markSegment(segG[0], m.rangesOf({ items: [{ id: 'a', seg: 0, kind: 'note', s: 3, e: 8 }] }, 0))), '两档：面板里讲解的线另是一种');
+
+/* ---- 讲解档：「这一场」后面的回复建议 ---- */
+ok(/以「建议：」开头/.test(gReq.user) && /落到了 我 演的那个角色的专业上/.test(gReq.user) && /不替 我 把台词写出来/.test(gReq.user) && /跟 我 的角色的专业没关系，或者看不出这个角色是干什么的，就不要写「建议：」这一行/.test(gReq.user) && !/\{\{user\}\}/.test(gReq.user), '建议：整篇读时交代「落到你角色的专业上才给，没关系就不给」，名字填好了');
+ok(!/建议：/.test(gPart.user) && !/建议：/.test(gOne.user) && !/建议：/.test(palReq.user), '建议：只读了几段的、陪伴档的，都不要');
+var pt = m.parseMarks('「做一轮对赌」对赌就是先签个赌约\n这一场：他拿上市当筹码，逼她表态。\n她没接，等于把球踢了回去。\n建议：先别答应期限，可以要求把「回购条款」写清楚。\n也就是输了以后谁出钱把股份买回去。', segG, 0, 0, 5);
+eq([pt.marks.length, pt.sum, pt.tip], [1, '他拿上市当筹码，逼她表态。\n她没接，等于把球踢了回去。', '先别答应期限，可以要求把「回购条款」写清楚。\n也就是输了以后谁出钱把股份买回去。'], '建议：「建议：」起的几行单独交出来，不混进「这一场」');
+eq([m.parseMarks('这一场：喝茶。\n【回复建议】先稳住。', segG, 0, 0, 5).tip, m.parseMarks('这一场：喝茶。\n专业建议:先稳住。', segG, 0, 0, 5).tip, m.parseMarks('这一场：喝茶。', segG, 0, 0, 5).tip], ['先稳住。', '先稳住。', ''], '建议：抬头的几种写法都认；没写就是没有');
+eq([m.parseMarks('这一场戏里他先放了风声。', segG, 0, 0, 5).sum, m.parseMarks('这一场：他建议：先喝茶。', segG, 0, 0, 5).tip, m.parseMarks('建议她先别签，这是他的原话。', segG, 0, 0, 5).tip], ['这一场戏里他先放了风声。', '', ''], '建议：只认行首带冒号的抬头，句子里碰巧有这两个词的不误伤');
+ok(m.hasBubble({ kind: 'note', g: 1, sum: 1, text: '', tip: '先稳住。' }) && /给 我 的建议：先稳住。/.test(m.threadLine({ kind: 'note', g: 1, sum: 1, text: '喝茶。', tip: '先稳住。' }, nmz)), '建议：只有建议没有小结的也显示；回头带进请求时写明是给谁的建议');
+var mdT = m.exportMarkdown([{ title: 't', name: '她', mes: 3, cursor: 0, segs: segG, items: [{ id: 'b', seg: 0, kind: 'note', g: 1, sum: 1, text: '他逼她表态。', tip: '先别答应期限。' }] }], { user: '我', companion: '猫猫' });
+ok(/\*\*猫猫 · 这一场\*\*：他逼她表态。\n- \*\*猫猫 · 回复建议\*\*：先别答应期限。/.test(mdT), '建议：导出的笔记里跟在「这一场」后面');
+ok(/要是接下来得靠 我 演的角色用专业拿主意/.test(m.buildRequest('closing', rg, { settings: m.fillDefaults({ mode: 'gloss' }, m.defaultSettings()), names: nmz }).user), '建议：面板里「把这一篇捋一遍」也带上同样的交代');
 
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
 process.exit(fails ? 1 : 0);

@@ -347,6 +347,16 @@
 #mg_panel .mg-it-note.mg-it-g .mg-it-text { color: var(--mg-green) !important; }
 #mg_panel .mg-it-note.mg-it-g .mg-it-quote { border-left-color: var(--mg-green); }
 #mg_panel .mg-it-term { margin-left: 0.6em; font-weight: 600; color: var(--mg-ink) !important; }
+#mg_panel .mg-it-tip {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--mg-line);
+    font-size: 13.5px;
+    line-height: 1.65;
+    color: var(--mg-ink) !important;
+    white-space: pre-wrap;
+}
+#mg_panel .mg-it-tip-l { margin-right: 0.5em; font-size: 12px; font-weight: 600; color: var(--mg-green) !important; }
 
 /* 两档的开关 */
 #mg_panel .mg-gear {
@@ -1184,6 +1194,21 @@
 }
 #chat .mes .mg-in-bub.mg-in-me .mg-in-who { color: #6e96c8; }
 #chat .mes .mg-in-bub.mg-in-g .mg-in-who { color: #3aa58f; }
+
+/* 「这一场」后面跟的回复建议：同一个框里，隔一道虚线 */
+#chat .mes .mg-in-tip {
+    display: block;
+    margin-top: 0.5em;
+    padding-top: 0.45em;
+    border-top: 1px dashed rgba(58, 165, 143, 0.5);
+}
+#chat .mes .mg-in-tip-l {
+    margin-right: 0.5em;
+    color: #3aa58f;
+    font-size: 0.92em;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
 
 /* 讲解气泡开头的词头：讲的是哪个词 */
 #chat .mes .mg-in-term { font-weight: 600; }

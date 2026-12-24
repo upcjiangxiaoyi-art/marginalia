@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.10.1';
+    var VERSION = '0.11.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -123,7 +123,7 @@
     var GLOSS_PROMPTS = {
         note: '「刚翻到的这段」里，哪里外行读到会卡住，就划哪里，旁边讲明白：行话、术语、缩写；专业上的流程和规矩；还有戏里的人走的那一步棋——他为什么这么出、赌的是什么、把对方逼到了哪。一处一两句，大白话。只讲看懂这场戏用得上的；{{user}} 一看就懂的日常词不讲，写得好的句子不用划，也不写感想。',
         ask: '回 {{user}} 的话。{{user}} 多半是哪里没看懂：先直接答问的那一点，用大白话讲清楚它是什么、在这场戏里意味着什么，用得上就举个例子或打个比方。拿不准就说拿不准，不编。讲清楚就停，不用凑长。只输出你要说的话。',
-        closing: '这一篇你们读到这里先合上。给 {{user}} 把这一篇捋一遍：在懂行的人眼里，这场戏其实发生了什么——谁对谁做了什么、关键的是哪一步、现在谁占着上风、留下了什么隐患或伏笔。四到八句，大白话，像讲给朋友听，不列条目；后面还没读到的不要说成定论。只输出你要说的话。'
+        closing: '这一篇你们读到这里先合上。给 {{user}} 把这一篇捋一遍：在懂行的人眼里，这场戏其实发生了什么——谁对谁做了什么、关键的是哪一步、现在谁占着上风、留下了什么隐患或伏笔。四到八句，大白话，像讲给朋友听，不列条目；后面还没读到的不要说成定论。要是接下来得靠 {{user}} 演的角色用专业拿主意，最后再添一两句：内行人这时候一般会怎么接；跟 {{user}} 的角色的专业没关系就不提。只输出你要说的话。'
     };
 
     function modeOf(v) { return v === 'gloss' ? 'gloss' : 'pal'; }
@@ -134,7 +134,9 @@
 
     /* 划线的交货格式。解析器靠它认哪句是原文、哪句是评语，所以由代码追加，不进编辑框。
      * mode 'gloss'：讲解档。不设下限（没有行话就不讲，不凑数）；whole = 这一次把整篇都读了，
-     * 那就再要一行「这一场：」——用大白话把这场戏捋一遍，排在这一楼下面。 */
+     * 那就再要一行「这一场：」——用大白话把这场戏捋一遍，排在这一楼下面；
+     * 这一场要是落到了 {{user}} 的角色的专业上，再要一行「建议：」——内行人这时候怎么接。跟 {{user}} 没关系就不要。
+     * 里面有 {{user}}，用之前过一遍 fillMacros。 */
     function noteFormat(max, mode, whole) {
         max = clamp(parseInt(max, 10) || 3, 1, 30);
         if (modeOf(mode) === 'gloss') {
@@ -144,6 +146,7 @@
                 '最多 ' + max + ' 处：有几处要讲就讲几处，不凑数；同一个东西只讲一次。\n' +
                 (whole
                     ? '讲完以后另起一行，以「这一场：」开头，不带「」，用三到六句大白话把这一篇里这场戏从头捋一遍：先一句话说清到底发生了什么、眼下谁占上风（或者事情到了哪一步）；再按先后说戏里的人是怎么一步步做到的、每一步图的是什么。要让一个完全外行的人看完能说出「哦，原来他是这么干的」。\n' +
+                      '如果这一场落到了 {{user}} 演的那个角色的专业上——接下来得靠这个角色拿主意、表态或者出手——就再另起一行，以「建议：」开头，不带「」，用两到四句大白话说说内行人这时候一般会怎么接：先做什么、提什么要求、要防着什么，用得上的行话顺手给出来并说一下意思。只说方向和理由，不替 {{user}} 把台词写出来；拿不准的地方照样说拿不准。这一场跟 {{user}} 的角色的专业没关系，或者看不出这个角色是干什么的，就不要写「建议：」这一行。\n' +
                       '这一篇要是没有行话也没有门道（只是日常、感情戏），就只写「这一场：」那一行。'
                     : '这一段要是没有行话也没有门道（只是日常、感情戏），就只写一句不带「」的话说一声，不要硬讲。') +
                 '除此之外什么都不要写。';
@@ -169,10 +172,10 @@
     }
 
     /* 划这么多处，回复至少要留多少 token：一处是「原句 + 一句话」，按 120 算，再留 300 的余量 */
-    /* 讲解比感想长：一处按 200 算，另给「这一场」那几句留 300 */
+    /* 讲解比感想长：一处按 200 算，另给「这一场」和「建议」那几句留 500 */
     function tokensFor(max, mode) {
         max = clamp(parseInt(max, 10) || 3, 1, 30);
-        return modeOf(mode) === 'gloss' ? 600 + max * 200 : 300 + max * 120;
+        return modeOf(mode) === 'gloss' ? 800 + max * 200 : 300 + max * 120;
     }
 
     function fillMacros(tpl, names) {
@@ -575,7 +578,7 @@
     function threadLine(it, names) {
         if (it.kind === 'note') {
             if (it.quote) return names.companion + (it.g ? ' 讲解「' : ' 划下「') + clip(it.quote, 80) + '」' + (trim(it.text) ? '：' + it.text : '');
-            return names.companion + (it.sum ? '（把这一场捋了一遍）：' : it.g ? '（讲解）：' : '（页边批注）：') + it.text;
+            return names.companion + (it.sum ? '（把这一场捋了一遍）：' : it.g ? '（讲解）：' : '（页边批注）：') + it.text + (trim(it.tip) ? '（给 ' + names.user + ' 的建议：' + it.tip + '）' : '');
         }
         if (it.kind === 'ta') return names.companion + '：' + it.text;
         if (it.kind === 'mine') return names.user + '（页边批注' + (it.quote ? '，指着「' + clip(it.quote, 80) + '」' : '') + '）：' + it.text;
@@ -588,7 +591,7 @@
         return '';
     }
 
-    function settled(it) { return !it.pending && !it.error && !!(it.kind === 'hl' || trim(it.text) || it.quote); }
+    function settled(it) { return !it.pending && !it.error && !!(it.kind === 'hl' || trim(it.text) || it.quote || trim(it.tip)); }
 
     /* kind：note（翻页批注）| ask（回话）| closing（读后感）
      * o：{ settings, names, seg, from, me, skip, prior[], memory[] } */
@@ -772,7 +775,7 @@
         u.push(fillMacros(promptFor(kind, s, mode), names));
         if (kind === 'note') {
             var first = clamp(o.from == null ? seg : parseInt(o.from, 10) || 0, 0, seg);
-            u.push(noteFormat(o.max || s.marks_max, mode, first === 0 && seg >= r.segs.length - 1));
+            u.push(fillMacros(noteFormat(o.max || s.marks_max, mode, first === 0 && seg >= r.segs.length - 1), names));
         }
         var out = { system: sys.join('\n\n'), user: u.join('\n\n'), mode: mode };
         if (kind === 'note') out.min_tokens = tokensFor(o.max || s.marks_max, mode);
@@ -840,6 +843,8 @@
     }
 
     var QUOTE_PAIRS = { '「': '」', '“': '”', '"': '"', '『': '』' };
+    var SUM_HEAD = /^[【\[（(]?\s*这一场\s*(?:[】\]）)]\s*[:：]?|[:：])\s*/;
+    var TIP_HEAD = /^[【\[（(]?\s*(?:回复|专业|给你的)?建议\s*(?:[】\]）)]\s*[:：]?|[:：])\s*/;
 
     /* 把陪读人交上来的几行拆成划线。每行「原句」+ 评语；原句得在 from..to 这几段里找得到才算划线。
      * 返回 { marks:[{seg,s,e,quote,text}], plain }。一条划线都没拆出来时，plain 是整段话（当普通批注用）。 */
@@ -862,7 +867,7 @@
             }
             if (!hit) {
                 plain.push(line);
-                if (!close) bare.push(line.replace(/^[【\[（(]?\s*这一场\s*[】\]）)]?\s*[:：]?\s*/, ''));   // 没打算划线的话：讲解档的「这一场：」
+                if (!close) bare.push(line);   // 没打算划线的话：讲解档的「这一场：」「建议：」
                 continue;
             }
             var clash = false;
@@ -876,8 +881,16 @@
             });
         }
         marks.sort(function (a, b) { return a.seg - b.seg || a.s - b.s; });
-        /* sum：不带「」的那几行（去掉「这一场：」的抬头）。讲解档拿它当这一场的小结；陪伴档不用。 */
-        return { marks: marks, plain: marks.length ? '' : plain.join('\n'), sum: trim(bare.join('\n')) };
+        /* 不带「」的那几行：「建议：」打头的一行起算建议（tip），其余的算这一场的小结（sum），抬头都去掉。
+         * 讲解档用；陪伴档不看这两样。 */
+        var sum = [], tip = [], into = sum;
+        for (var b = 0; b < bare.length; b++) {
+            var t = bare[b];
+            if (SUM_HEAD.test(t)) { into = sum; t = t.replace(SUM_HEAD, ''); }
+            else if (TIP_HEAD.test(t)) { into = tip; t = t.replace(TIP_HEAD, ''); }
+            if (trim(t)) into.push(trim(t));
+        }
+        return { marks: marks, plain: marks.length ? '' : plain.join('\n'), sum: sum.join('\n'), tip: tip.join('\n') };
     }
 
     function rangesOf(r, seg) {
@@ -951,7 +964,7 @@
     function hasBubble(it) {
         if (!it || it.kind === 'hl') return false;
         if (it.kind === 'note' && (it.pending || it.error)) return false;
-        return !!(trim(it.text) || it.pending || it.error);
+        return !!(trim(it.text) || trim(it.tip) || it.pending || it.error);
     }
 
     /* 一条批注钉在正文的哪儿：自己带着划线的，钉在划线末尾；回话钉在它回的那句话的划线末尾。
@@ -1027,7 +1040,10 @@
                     var it = r.items[i];
                     if (it.seg !== seg || !settled(it)) continue;
                     if (it.quote) rows.push('> ' + String(it.quote).replace(/\n+/g, '\n> '));
-                    if (it.kind === 'note') rows.push('- **' + ta + (it.sum ? ' · 这一场' : it.g ? ' 讲' : ' 批') + '**：' + it.text);
+                    if (it.kind === 'note') {
+                        if (trim(it.text)) rows.push('- **' + ta + (it.sum ? ' · 这一场' : it.g ? ' 讲' : ' 批') + '**：' + it.text);
+                        if (trim(it.tip)) rows.push('- **' + ta + ' · 回复建议**：' + it.tip);
+                    }
                     else if (it.kind === 'ta') rows.push('- **' + ta + '**：' + it.text);
                     else if (it.kind === 'mine') rows.push('- **' + me + ' 批**：' + it.text);
                     else if (it.kind === 'me' && trim(it.text)) rows.push('- **' + me + '**：' + it.text);
@@ -1537,7 +1553,7 @@
         if (at < 0) return;
         if (!got.marks.length) {
             item.text = (item.g && got.sum) || got.plain || text;
-            if (item.g && got.sum) item.sum = 1;
+            if (item.g && got.sum) { item.sum = 1; if (got.tip) item.tip = got.tip; }
             item.seg = to;
             return;
         }
@@ -1552,7 +1568,11 @@
             freshIds.push(made[i].id);
         }
         /* 讲解档：讲完那几处以后的「这一场：」，单独记一条，没有线，排在最后 */
-        if (item.g && got.sum) made.push({ id: uid('n'), seg: to, kind: 'note', g: 1, sum: 1, text: got.sum, from: from, to: to, max: item.max, batch: item.batch, at: nowIso() });
+        if (item.g && (got.sum || got.tip)) {
+            var wrap = { id: uid('n'), seg: to, kind: 'note', g: 1, sum: 1, text: got.sum, from: from, to: to, max: item.max, batch: item.batch, at: nowIso() };
+            if (got.tip) wrap.tip = got.tip;   // 落到 user 角色的专业上时，小结后面跟的那几句建议
+            made.push(wrap);
+        }
         Array.prototype.splice.apply(r.items, [at, 1].concat(made));
     }
 
@@ -1599,7 +1619,7 @@
             }
             if (item.to != null) item.seg = item.to;
             delete item.quote; delete item.s; delete item.e;
-            delete item.sum;
+            delete item.sum; delete item.tip;
             writeInto(r, item, 'note', function () { return { seg: item.seg, from: item.from == null ? item.seg : item.from, skip: item.id, max: item.max, mode: item.g ? 'gloss' : 'pal' }; }, function (text) { settleNote(r, item, text); });
         } else if (item.kind === 'ta') {
             var me = findItem(r, item.re);
@@ -1795,6 +1815,7 @@
         if (it.kind !== 'hl' && !drafting && (trim(it.text) || it.pending)) {
             html += '<div class="mg-it-text">' + esc(it.text) + '</div>';
         }
+        if (trim(it.tip) && !drafting) html += '<div class="mg-it-tip"><span class="mg-it-tip-l">回复建议</span>' + esc(it.tip) + '</div>';
         if (drafting) html += '<div class="mg-it-wait">' + (it.g ? '正在查…' : '正在划…') + '</div>';
         else if (it.pending && !trim(it.text)) html += '<div class="mg-it-wait">正在写…</div>';
         if (it.error) html += '<div class="mg-it-err">没写成' + esc(usingLabel()) + '：' + esc(it.error) + '</div>' + switchHtml('data-id="' + esc(it.id) + '"');
@@ -2871,6 +2892,8 @@
         else if (it.g && it.quote && it.kind === 'note') html += '<span class="mg-in-term">' + esc(clip(it.quote, 18)) + '</span>';
         if (trim(it.text)) html += '<span class="mg-in-say">' + esc(it.text) + '</span>';
         else if (it.pending) html += '<span class="mg-in-say mg-in-dim">正在写…</span>';
+        /* 「这一场」后面跟的回复建议：这一场落到了 user 角色的专业上才有 */
+        if (trim(it.tip)) html += '<span class="mg-in-tip"><span class="mg-in-tip-l">回复建议</span><span class="mg-in-say">' + esc(it.tip) + '</span></span>';
         if (it.error) html += '<span class="mg-in-say mg-in-dim">没写成，去页边里再试。</span>';
         d.innerHTML = html;
         return d;
@@ -3019,7 +3042,7 @@
         var out = [r.key, nm.user, nm.companion, fold ? 'F' : 'O'];
         for (var i = 0; i < r.items.length; i++) {
             var it = r.items[i];
-            out.push(it.id + (it.shut ? 'x' : '') + (it.open ? 'o' : '') + (it.pending ? 'p' : '') + (it.error ? 'e' : '') + ':' + (it.text || '') + ':' + (it.quote || ''));
+            out.push(it.id + (it.shut ? 'x' : '') + (it.open ? 'o' : '') + (it.pending ? 'p' : '') + (it.error ? 'e' : '') + ':' + (it.text || '') + ':' + (it.quote || '') + ':' + (it.tip || ''));
         }
         return out.join('|');
     }

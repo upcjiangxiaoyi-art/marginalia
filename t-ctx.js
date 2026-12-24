@@ -28,7 +28,7 @@ ok(has(req, '甲段：码头起雾了。') && has(req, '乙段：他把伞递过
 ok(!has(req, '丙段') && !has(req, '丁段'), '批注：没翻开的两段一个字都没带');
 ok(/【已经读过的】\n甲段/.test(req.user) && /【刚翻到的这段】\n乙段/.test(req.user), '批注：读过的和刚翻到的分开标');
 ok(has(req, '后面还没翻开'), '批注：告诉它后面还没翻开');
-ok(has(req, m.DEFAULT_PROMPTS.note), '划线：跟着默认交代');
+ok(has(req, m.fillMacros(m.DEFAULT_PROMPTS.note, names)), '划线：跟着默认交代');
 ok(req.user.slice(-m.noteFormat(3).length) === m.noteFormat(3), '划线：最后是交货格式（「原句」+ 评语），由代码加');
 ok(/挑 1 到 3 处/.test(req.user), '划线：默认最多三处');
 ok(has(req, '「哥哥」') && has(req, '阿江') && !/\{\{/.test(req.system + req.user), '人设里的宏都换成了名字');
@@ -221,7 +221,11 @@ got = m.parseMarks('「她没回头」', segs, 1, 1, 3);
 eq([got.marks[0].quote, got.marks[0].text], ['她没回头', ''], '拆划线：只划不说也行');
 
 // ---- 老人设换新 ----
-ok(m.OLD_PERSONAS.indexOf(m.DEFAULT_PERSONA) < 0 && /爱看这一篇/.test(m.DEFAULT_PERSONA), '新的默认人设是真爱看这篇的那个');
+ok(m.OLD_PERSONAS.length === 2 && m.OLD_PERSONAS.indexOf(m.DEFAULT_PERSONA) < 0 && /一起追这篇文的人/.test(m.DEFAULT_PERSONA), '默认人设换成有活人气的那版，前两版都记在旧名单里');
+eq(m.defaultSettings().companion, '猫猫', '默认名字是猫猫');
+req = m.buildRequest('note', reading(0), { settings: m.defaultSettings(), names: { user: '阿江', char: '沈砚', companion: '猫猫' }, seg: 0, from: 0 });
+ok(/^你叫「猫猫」，是和 阿江 一起追这篇文的人/.test(req.system) && !/\{\{/.test(req.system + req.user), '默认人设和交代里的名字都填好了，没有漏下的花括号');
+ok(/哪句让你停了一下，就划哪句/.test(req.user) && /划给旁边的 阿江 看/.test(req.user), '翻页那句交代要的是反应');
 
 // ---- 回话收尾 ----
 eq(m.tidyReply('<think>嗯</think>\n这伞递得太顺手了。'), '这伞递得太顺手了。', '回话里的思考块去掉');

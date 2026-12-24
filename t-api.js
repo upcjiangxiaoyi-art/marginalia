@@ -50,5 +50,14 @@ eq([s.api_presets.length, s.api_preset, s.api.model], [1, '', 'model-b'], '…�
 ok(!m.presetDelete(s, b.id), '再删一次：没有这一套了');
 eq(m.presetSave(s, '一个特别特别特别特别特别特别特别特别长的名字啊啊啊').name.length <= 24, true, '名字太长就截短');
 
+// ---- 模型单子里按字筛 ----
+var ids = ['claude-opus-4', 'claude-sonnet-4-thinking', 'gpt-4o', 'GPT-4o-mini', 'gemini-2.5-pro'];
+eq(m.filterModels(ids, ''), ids, '筛模型：什么都没打，全列出来');
+eq(m.filterModels(ids, 'gpt'), ['gpt-4o', 'GPT-4o-mini'], '筛模型：不分大小写');
+eq(m.filterModels(ids, 'claude think'), ['claude-sonnet-4-thinking'], '筛模型：空格隔开的几截都得有');
+eq(m.filterModels(ids, 'gpt-4o'), ids, '筛模型：格子里是刚选好的完整名字，点开还是看到全部');
+eq(m.filterModels(ids, '没有的'), [], '筛模型：没有符合的');
+eq(m.filterModels(null, 'x'), [], '筛模型：单子还没拉到');
+
 console.log(fails ? '\n' + fails + ' 项没过' : '\n全部通过');
 process.exit(fails ? 1 : 0);

@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.5.0';
+    var VERSION = '0.5.1';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -174,6 +174,19 @@
             }
         }
         return target;
+    }
+
+    /* 模型名里按字筛：空格隔开的每一截都得有，不分大小写。和现在填的一模一样时不筛（刚选完再点开，该看到全部）。 */
+    function filterModels(ids, filter) {
+        var words = trim(filter).toLowerCase().split(/\s+/), out = [], i, k;
+        if (!isArray(ids)) return out;
+        if (!trim(filter) || ids.indexOf(trim(filter)) >= 0) return ids.slice();
+        for (i = 0; i < ids.length; i++) {
+            var low = String(ids[i]).toLowerCase(), okAll = true;
+            for (k = 0; k < words.length; k++) if (low.indexOf(words[k]) < 0) { okAll = false; break; }
+            if (okAll) out.push(ids[i]);
+        }
+        return out;
     }
 
     /* ---- 连接预设：地址、密钥、模型存成一套，换一套就切 ---- */
@@ -1768,6 +1781,29 @@
 
     var presetNaming = false;
 
+    /* 模型列表：自己画一个能点的单子。原来用的是浏览器自带的下拉提示（datalist），
+     * iPhone 上开着中文输入法时根本不弹出来。 */
+    var modelIds = [], modelOpen = false;
+
+    function modelBoxHtml(filter) {
+        var hit = filterModels(modelIds, filter), now = trim(settings().api.model), html = '';
+        html += '<div class="mg-models-h"><span>' + (trim(filter) ? modelIds.length + ' 个里符合的 ' + hit.length + ' 个' : '共 ' + modelIds.length + ' 个，在上面那格打几个字能筛') + '</span>' +
+            '<button type="button" class="mg-link" data-act="model-close">收起</button></div>';
+        html += '<div class="mg-models-l">';
+        for (var i = 0; i < hit.length && i < 400; i++) {
+            html += '<button type="button" class="mg-model' + (hit[i] === now ? ' is-on' : '') + '" data-act="model-pick" data-v="' + esc(hit[i]) + '">' + esc(hit[i]) + '</button>';
+        }
+        if (!hit.length) html += '<div class="mg-models-none">没有名字里带这几个字的。删掉几个字再看。</div>';
+        html += '</div>';
+        return html;
+    }
+
+    function showModelBox(filter) {
+        if (!modelIds.length) return;
+        modelOpen = true;
+        $('#mg_model_box').html(modelBoxHtml(filter)).prop('hidden', false);
+    }
+
     function presetBarHtml() {
         var s = settings(), list = presetList(s), cur2 = presetOf(s, s.api_preset), dirty = presetDirty(s);
         var html = '<label class="mg-field"><span class="mg-field-l">预设</span><select id="mg_preset">';
@@ -1837,7 +1873,8 @@
         html += '<div class="mg-presets" id="mg_preset_bar">' + presetBarHtml() + '</div>';
         html += field('地址', '<input type="text" data-set="api.url" value="' + esc(a.url) + '" placeholder="https://api.example.com/v1" autocomplete="off" autocapitalize="off" spellcheck="false">');
         html += field('密钥', '<input type="password" data-set="api.key" value="' + esc(a.key) + '" autocomplete="off">', '和酒馆的其它扩展设置一样，明文存在你自己的酒馆设置里。');
-        html += field('模型', '<input type="text" data-set="api.model" value="' + esc(a.model) + '" list="mg_models" autocomplete="off" autocapitalize="off" spellcheck="false"><datalist id="mg_models"></datalist>');
+        html += field('模型', '<input type="text" data-set="api.model" value="' + esc(a.model) + '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">');
+        html += '<div class="mg-models" id="mg_model_box"' + (modelOpen && modelIds.length ? '' : ' hidden') + '>' + (modelOpen ? modelBoxHtml('') : '') + '</div>';
         html += '<div class="mg-row">' +
             '<button type="button" class="mg-btn" data-act="models">拉模型列表</button>' +
             '<button type="button" class="mg-btn" data-act="test">测试</button>' +
@@ -2292,12 +2329,25 @@
         models: function () {
             var $m = $('#mg_conn_msg').text('正在拉…').removeClass('is-ok is-bad');
             fetchModelList(settings().api).then(function (ids) {
-                var html = '';
-                for (var i = 0; i < ids.length; i++) html += '<option value="' + esc(ids[i]) + '"></option>';
-                $('#mg_models').html(html);
-                $m.text('拉到 ' + ids.length + ' 个，点模型那一格就能选。').addClass('is-ok');
+                modelIds = ids || [];
+                if (!modelIds.length) { modelOpen = false; $('#mg_model_box').prop('hidden', true); return void $m.text('这条线没有回模型列表，手填模型名吧。').addClass('is-bad'); }
+                $m.text('拉到 ' + modelIds.length + ' 个，在下面点一个。').addClass('is-ok');
+                showModelBox('');
+                var box = document.getElementById('mg_model_box');
+                if (box && box.scrollIntoView) { try { box.scrollIntoView({ block: 'nearest' }); } catch (e) { } }
             }, function (e) { $m.text('没拉到：' + (e && e.message || e)).addClass('is-bad'); });
         },
+        'model-pick': function ($el) {
+            var s = settings(), id = $el.attr('data-v');
+            if (!id) return;
+            s.api.model = id; saveSettings();
+            $('#' + PANEL_ID + ' [data-set="api.model"]').val(id).blur();
+            modelOpen = false;
+            $('#mg_model_box').prop('hidden', true);
+            $('#mg_conn_msg').text('选了 ' + id + '。').removeClass('is-bad').addClass('is-ok');
+            refreshPresetBar();
+        },
+        'model-close': function () { modelOpen = false; $('#mg_model_box').prop('hidden', true); },
         test: function () { testConnection(); }
     };
 
@@ -2339,6 +2389,7 @@
             if (presetDirty(s) && id !== s.api_preset) toast('「' + presetOf(s, s.api_preset).name + '」里改过的没存，已经换走了。', 'warning');
             presetApply(s, id); saveSettings();
             presetNaming = false;
+            modelIds = []; modelOpen = false;   // 换了一条线，上一条的模型单子作废
             render();
         });
 
@@ -2347,7 +2398,10 @@
         $p.on('input', '[data-set="api.url"], [data-set="api.key"], [data-set="api.model"]', function () {
             setPath(settings(), $(this).attr('data-set'), $(this).val());
             refreshPresetBar();
+            if ($(this).attr('data-set') === 'api.model' && modelIds.length) showModelBox($(this).val());
+            if ($(this).attr('data-set') === 'api.url') { modelIds = []; modelOpen = false; $('#mg_model_box').prop('hidden', true); }   // 换了地址，旧单子作废
         });
+        $p.on('focus', '[data-set="api.model"]', function () { if (modelIds.length) showModelBox($(this).val()); });
 
         $p.on('change', '[data-set]', function () {
             var $el = $(this), path = $el.attr('data-set'), s = settings(), v;
@@ -2500,7 +2554,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
-            presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
+            filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
             summaryTagNames: summaryTagNames, summaryOf: summaryOf, buildRecap: buildRecap, pickLoreEntries: pickLoreEntries, buildLore: buildLore,
             locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,

@@ -575,6 +575,18 @@
     appearance: none;
 }
 
+/* 数字格在有的酒馆主题下会被改成方角、衬线字，和旁边的格子不一样——钉死 */
+#mg_panel .mg-conf input[type="text"],
+#mg_panel .mg-conf input[type="password"],
+#mg_panel .mg-conf input[type="number"],
+#mg_panel .mg-conf select,
+#mg_panel .mg-conf textarea {
+    font-family: var(--mg-sans) !important;
+    border-radius: 10px !important;
+    height: auto !important;
+    min-height: 42px;
+}
+
 #mg_panel textarea::placeholder,
 #mg_panel input::placeholder { color: var(--mg-dim) !important; opacity: 0.8; }
 
@@ -786,13 +798,85 @@
     cursor: pointer;
 }
 
+/* 勾选框自己画：靠主题画的话，有的主题下勾上了只是一块黑，看不出勾 */
 #mg_panel .mg-check input[type="checkbox"] {
     flex: none;
-    width: 18px;
-    height: 18px;
+    width: 20px !important;
+    height: 20px !important;
+    min-width: 20px;
     margin: 0;
-    accent-color: var(--mg-red);
+    padding: 0;
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    border: 1.5px solid var(--mg-dim) !important;
+    border-radius: 5px !important;
+    background: var(--mg-paper) no-repeat center / 14px 14px !important;
+    box-shadow: none !important;
+    filter: none !important;
+    transform: none !important;
+    cursor: pointer;
 }
+
+#mg_panel .mg-check input[type="checkbox"]::before,
+#mg_panel .mg-check input[type="checkbox"]::after { content: none !important; display: none !important; }
+
+#mg_panel .mg-check input[type="checkbox"]:checked {
+    border-color: var(--mg-red) !important;
+    background-color: var(--mg-red) !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l3 3 6-6.6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+
+/* 模型单子 */
+#mg_panel .mg-models {
+    border: 1px solid var(--mg-line);
+    border-radius: 10px;
+    background: var(--mg-paper) !important;
+    overflow: hidden;
+}
+
+#mg_panel .mg-models[hidden] { display: none !important; }
+
+#mg_panel .mg-models-h {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--mg-dim) !important;
+    border-bottom: 1px solid var(--mg-line);
+}
+
+#mg_panel .mg-models-l {
+    max-height: 264px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+}
+
+#mg_panel .mg-model {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    padding: 10px 12px;
+    border: 0 !important;
+    border-bottom: 1px solid var(--mg-line) !important;
+    border-radius: 0;
+    background: transparent !important;
+    color: var(--mg-ink) !important;
+    font-family: var(--mg-sans) !important;
+    font-size: 15px;
+    line-height: 1.4;
+    text-align: left;
+    word-break: break-all;
+    cursor: pointer;
+}
+
+#mg_panel .mg-model:last-child { border-bottom: 0 !important; }
+#mg_panel .mg-model.is-on { color: var(--mg-red) !important; font-weight: 600; }
+#mg_panel .mg-models-none { padding: 14px 12px; font-size: 13px; color: var(--mg-dim) !important; }
+
 
 #mg_panel .mg-peekbox {
     display: flex;

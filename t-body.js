@@ -26,6 +26,18 @@ eq(m.cleanBody('正文<StatusBlock>体力 3</StatusBlock>', { drop_tags: 'think,
 eq(m.cleanBody('a\r\n\r\n\r\n\r\nb  \n  c'), 'a\n\nb\nc', '空行压成一个，行首行尾空白去掉');
 eq(m.cleanBody(null), '', '空消息不炸');
 
+// ---- 认标签 ----
+var msg = '<thinking>先想想\n怎么写</thinking>\n<content>\n<p>她推开门。</p>\n雨还在<b>下</b>。\n</content>\n<摘要>两人在码头相遇</摘要>\n<StatusBlock time="深夜">好感 +2</StatusBlock>\n<br>\n<断了的标签>没有结尾';
+eq(m.detectTags(msg).map(function (t) { return t.name; }), ['thinking', 'content', '摘要', 'StatusBlock'], '认出成对的内容标签：英文、中文、带属性的都算；排版标签和没闭合的不算');
+eq(m.detectTags(msg)[1].chars, '<p>她推开门。</p>\n雨还在<b>下</b>。'.length, '报出标签里有多少字');
+eq(m.detectTags('<Content>a</Content><content>b</content>').length, 1, '大小写不同的同名标签只列一次');
+eq(m.detectTags('没有标签，3 < 5 > 2'), [], '没有标签的回复列不出东西');
+eq(m.cleanBody(msg, { body_tag: 'content' }), '她推开门。\n\n雨还在下。', '选了正文标签：思维链、摘要、状态栏全都不进来');
+eq(m.cleanBody(msg, { drop_tags: 'thinking,摘要,StatusBlock' }), '她推开门。\n\n雨还在下。\n\n没有结尾', '不选正文标签、只剔别的：中文标签名也剔得掉');
+eq(m.cleanBody('<思考>想</思考><正文 id="a">她推开门。</正文><摘要>略</摘要>', { body_tag: '正文' }), '她推开门。', '正文标签是中文、还带属性：照样取得出来');
+eq(m.cleanBody('<thinker>不是思考块</thinker>正文', { drop_tags: 'think' }), '不是思考块正文', '剔 think 不会误伤名字更长的 thinker');
+eq(m.tagList(' think， <details> ,摘要  x '), ['think', 'details', '摘要', 'x'], '剔除名单：中英文逗号、空格、尖括号都认');
+
 // ---- 切段 ----
 function para(n, ch) { var s = ''; while (s.length < n - 1) s += (ch || '字'); return s + '。'; }
 var text = [para(150), para(150), para(150), para(150), para(150)].join('\n');

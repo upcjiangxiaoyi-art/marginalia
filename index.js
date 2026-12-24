@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.1.0';
+    var VERSION = '0.2.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -230,16 +230,49 @@
      * 4. 取正文、切段（纯函数）
      * ================================================================ */
 
+    /* 标签名后面用「空白、> 或 /」收尾，不用 \b——\b 不认中文，<摘要> 这样的标签会漏掉。 */
     function innerOfTag(text, tag) {
         var name = escRe(tag);
-        var re = new RegExp('<' + name + '\\b[^>]*>([\\s\\S]*?)<\\/' + name + '\\s*>', 'gi');
+        var re = new RegExp('<' + name + '(?=[\\s>/])[^>]*>([\\s\\S]*?)<\\/' + name + '\\s*>', 'gi');
         var out = [], m;
         while ((m = re.exec(text))) out.push(m[1]);
         if (out.length) return out.join('\n\n');
         /* 只有开头没有结尾（被截断的回复）：取开头之后的全部 */
-        var open = new RegExp('<' + name + '\\b[^>]*>', 'i').exec(text);
+        var open = new RegExp('<' + name + '(?=[\\s>/])[^>]*>', 'i').exec(text);
         if (open) return text.slice(open.index + open[0].length);
         return '';
+    }
+
+    /* 排版用的 HTML 标签不算「内容标签」，不拿出来给人挑。 */
+    var HTML_TAGS = ' a abbr b blockquote br center code dd del div dl dt em font h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q rp rt ruby s small span strike strong sub sup table tbody td th thead tr u ul ';
+
+    /* 这条消息里成对出现的标签：名字 + 里面有多少字。给「正文怎么取」当选项用。 */
+    function detectTags(raw) {
+        var t = String(raw == null ? '' : raw);
+        var re = /<([a-zA-Z\u4e00-\u9fa5_][\w\u4e00-\u9fa5.:-]*)(?:\s[^<>]*)?>/g;
+        var seen = {}, out = [], m;
+        while ((m = re.exec(t))) {
+            var name = m[1], key = name.toLowerCase();
+            if (seen[key] || HTML_TAGS.indexOf(' ' + key + ' ') >= 0) continue;
+            seen[key] = true;
+            if (!new RegExp('<\\/' + escRe(name) + '\\s*>', 'i').test(t)) continue;
+            out.push({ name: name, chars: trim(innerOfTag(t, name)).length });
+        }
+        return out;
+    }
+
+    function tagList(text) {
+        var parts = String(text == null ? '' : text).split(/[,，\s]+/), out = [];
+        for (var i = 0; i < parts.length; i++) {
+            var n = trim(parts[i]).replace(/^<|>$/g, '');
+            if (n) out.push(n);
+        }
+        return out;
+    }
+
+    function hasTag(list, name) {
+        for (var i = 0; i < list.length; i++) if (list[i].toLowerCase() === String(name).toLowerCase()) return true;
+        return false;
     }
 
     /* 把一条酒馆消息洗成能读的正文：去思考块、状态栏、HTML 和 Markdown 记号。 */
@@ -258,7 +291,7 @@
             var name = trim(drops[i]).replace(/^<|>$/g, '');
             if (!name) continue;
             var n = escRe(name);
-            t = t.replace(new RegExp('<' + n + '\\b[^>]*>[\\s\\S]*?<\\/' + n + '\\s*>', 'gi'), '');
+            t = t.replace(new RegExp('<' + n + '(?=[\\s>/])[^>]*>[\\s\\S]*?<\\/' + n + '\\s*>', 'gi'), '');
             /* 有的模型只吐结尾标签：结尾之前的都是思考 */
             if (/^think/i.test(name)) {
                 var close = new RegExp('<\\/' + n + '\\s*>', 'i').exec(t);
@@ -782,10 +815,20 @@
         return verb + (n === 'TA' ? ' TA' : n);
     }
 
+    function rawOf(msg) {
+        return (msg && msg.extra && typeof msg.extra.display_text === 'string' && trim(msg.extra.display_text)) ? msg.extra.display_text : String(msg && msg.mes || '');
+    }
+
     function bodyOf(msg) {
         var s = settings();
-        var raw = (msg && msg.extra && typeof msg.extra.display_text === 'string' && trim(msg.extra.display_text)) ? msg.extra.display_text : (msg && msg.mes);
-        return cleanBody(raw, { body_tag: s.body_tag, drop_tags: s.drop_tags, drop_code: s.drop_code });
+        return cleanBody(rawOf(msg), { body_tag: s.body_tag, drop_tags: s.drop_tags, drop_code: s.drop_code });
+    }
+
+    /* 「正文怎么取」拿哪一条消息当样张：摊开的这一篇，没有就拿最新一篇回复。 */
+    function sampleMsg() {
+        var chat = ctx().chat || [];
+        var id = cur && chat[cur.mes] ? cur.mes : latestReplyId();
+        return id >= 0 && chat[id] ? { id: id, msg: chat[id] } : null;
     }
 
     /* 前情：这一篇之前的几层楼。只用来交代来龙去脉，和「读到哪」无关。 */
@@ -1102,7 +1145,8 @@
         }
         var nm = names(r), last = r.segs.length - 1, i;
         var html = '<div class="mg-page">';
-        html += '<div class="mg-meta">' + esc(r.name) + ' · #' + r.mes + ' · 共 ' + r.segs.length + ' 段，约 ' + totalChars(r.segs, 0, last) + ' 字</div>';
+        html += '<div class="mg-meta">' + esc(r.name) + ' · #' + r.mes + ' · 共 ' + r.segs.length + ' 段，约 ' + totalChars(r.segs, 0, last) + ' 字' +
+            '<button type="button" class="mg-link" data-act="fix-body">正文取得不对？</button></div>';
         for (i = 0; i <= r.cursor; i++) html += segHtml(r, i, nm);
         if (r.cursor < last) {
             html += '<div class="mg-turn">' +
@@ -1185,6 +1229,45 @@
             (hint ? '<span class="mg-field-h">' + hint + '</span>' : '') + '</label>';
     }
 
+    /* 「正文怎么取」的样张：这条消息里有哪些标签、按现在的取法洗出来是什么。
+     * 单独一块，改了设置只重画这里——整页重画会把人正要点的输入框换掉。 */
+    function peekHtml() {
+        var smp = null;
+        try { smp = sampleMsg(); } catch (e) { }
+        if (!smp) return '<div class="mg-sec-d">打开一个有回复的聊天，这里会列出回复里出现的标签，点一下就能选。</div>';
+        var s = settings(), raw = rawOf(smp.msg), tags = detectTags(raw), drops = tagList(s.drop_tags);
+        var bodyTag = trim(s.body_tag).replace(/^<|>$/g, ''), i;
+        var html = '<div class="mg-sec-d">拿 #' + smp.id + '（' + (cur && cur.mes === smp.id ? '摊开的这一篇' : '最新一篇回复') + '）当样张，原文 ' + raw.length + ' 字。</div>';
+        if (tags.length) {
+            html += '<div class="mg-field-l">只读哪个标签里的</div><div class="mg-row">';
+            for (i = 0; i < tags.length; i++) {
+                html += '<button type="button" class="mg-chip' + (bodyTag.toLowerCase() === tags[i].name.toLowerCase() ? ' is-on' : '') + '" data-act="pick-body" data-v="' + esc(tags[i].name) + '">' + esc(tags[i].name) + ' · ' + tags[i].chars + ' 字</button>';
+            }
+            html += '</div><div class="mg-field-l">哪些连内容一起剔掉</div><div class="mg-row">';
+            for (i = 0; i < tags.length; i++) {
+                html += '<button type="button" class="mg-chip mg-chip-drop' + (hasTag(drops, tags[i].name) ? ' is-on' : '') + '" data-act="pick-drop" data-v="' + esc(tags[i].name) + '">' + esc(tags[i].name) + '</button>';
+            }
+            html += '</div>';
+        } else {
+            html += '<div class="mg-sec-d">这一条里没有成对的标签，读的就是整条回复。</div>';
+        }
+        var text = bodyOf(smp.msg);
+        if (bodyTag && !hasTag(tags.map(function (t) { return t.name; }), bodyTag)) {
+            html += '<div class="mg-it-err">这一条里没有 &lt;' + esc(bodyTag) + '&gt; 标签，所以读的是整条回复。</div>';
+        }
+        html += '<div class="mg-field-l">按现在的取法，洗出来 ' + text.length + ' 字</div>';
+        html += '<pre class="mg-md mg-peek">' + (text ? esc(text.length > 260 ? text.slice(0, 170) + '\n　　……\n' + text.slice(-70) : text) : '（什么都没剩下）') + '</pre>';
+        if (cur && cur.mes === smp.id && text && textKey(text) !== cur.key) {
+            html += '<div class="mg-row"><button type="button" class="mg-btn mg-primary" data-act="reopen">按这个重新摊开这一篇</button></div>';
+        }
+        return html;
+    }
+
+    function renderPeek() {
+        var $box = $('#mg_body_peek');
+        if ($box.length) $box.html(peekHtml());
+    }
+
     function confHtml() {
         var s = settings(), a = s.api;
         var html = '<div class="mg-sheet mg-conf">';
@@ -1221,9 +1304,11 @@
         html += field('已读正文最多带多少字', '<input type="number" inputmode="numeric" data-set="read_budget" value="' + esc(s.read_budget) + '" min="500" max="60000" step="500">', '超过时只带离现在最近的部分。');
         html += '</div>';
 
-        html += '<div class="mg-sec"><div class="mg-sec-t">正文怎么取</div>';
-        html += field('正文标签', '<input type="text" data-set="body_tag" value="' + esc(s.body_tag) + '" placeholder="留空 = 整条回复" autocapitalize="off" spellcheck="false">', '预设把正文包在 &lt;content&gt; 之类的标签里时，填标签名，就只读里面的。');
-        html += field('连内容一起剔掉的标签', '<input type="text" data-set="drop_tags" value="' + esc(s.drop_tags) + '" autocapitalize="off" spellcheck="false">', '逗号分开。思考块、折叠的状态栏一般在这里。');
+        html += '<div class="mg-sec" id="mg_sec_body"><div class="mg-sec-t">正文怎么取</div>';
+        html += '<div class="mg-sec-d">回复里常常不只有正文：思维链、摘要、状态栏。在这里告诉页边只读哪一块。</div>';
+        html += '<div id="mg_body_peek" class="mg-peekbox">' + peekHtml() + '</div>';
+        html += field('正文标签', '<input type="text" data-set="body_tag" value="' + esc(s.body_tag) + '" placeholder="留空 = 整条回复" autocapitalize="off" spellcheck="false">', '填标签名（比如 content），就只读这个标签里的。上面点一下也行。');
+        html += field('连内容一起剔掉的标签', '<input type="text" data-set="drop_tags" value="' + esc(s.drop_tags) + '" autocapitalize="off" spellcheck="false">', '逗号分开。思维链、摘要、折叠的状态栏一般放这里。');
         html += '<label class="mg-check"><input type="checkbox" data-set="drop_code"' + (s.drop_code ? ' checked' : '') + '><span>剔掉 ``` 代码块（多半是状态栏）</span></label>';
         html += '</div>';
 
@@ -1548,6 +1633,44 @@
             a.click();
             setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(a.href); }, 500);
         },
+        'fix-body': function () {
+            tab = 'conf'; pendingSel = null;
+            render();
+            var body = document.getElementById('mg_body'), sec = document.getElementById('mg_sec_body');
+            if (body && sec) body.scrollTop = sec.offsetTop - 8;
+        },
+        'pick-body': function ($el) {
+            var s = settings(), v = $el.attr('data-v');
+            s.body_tag = trim(s.body_tag).replace(/^<|>$/g, '').toLowerCase() === v.toLowerCase() ? '' : v;
+            saveSettings();
+            $('#' + PANEL_ID + ' [data-set="body_tag"]').val(s.body_tag);
+            renderPeek();
+        },
+        'pick-drop': function ($el) {
+            var s = settings(), v = $el.attr('data-v'), list = tagList(s.drop_tags), keep = [], had = false;
+            for (var i = 0; i < list.length; i++) {
+                if (list[i].toLowerCase() === v.toLowerCase()) had = true;
+                else keep.push(list[i]);
+            }
+            if (!had) keep.push(v);
+            s.drop_tags = keep.join(',');
+            saveSettings();
+            $('#' + PANEL_ID + ' [data-set="drop_tags"]').val(s.drop_tags);
+            renderPeek();
+        },
+        reopen: function () {
+            if (!cur) return;
+            var old = cur, mes = old.mes, book = getBook(false), kept = !!trim(old.closing), i;
+            for (i = 0; i < old.items.length; i++) if (old.items[i].kind !== 'note') kept = true;
+            stopAll(true);
+            if (!kept && book) {   // 上面只有陪读人自动批的几句：跟着旧正文一起换掉
+                i = book.readings.indexOf(old);
+                if (i >= 0) book.readings.splice(i, 1);
+            }
+            cur = null;
+            openMessage(mes);
+            if (kept) toast('原来那一篇带着你的划线和批注，还留在书架上。', 'info');
+        },
         theme: function ($el) {
             settings().theme = $el.attr('data-v') === 'night' ? 'night' : 'paper';
             saveSettings(); applyLook(); render();
@@ -1612,6 +1735,7 @@
             if (path === 'font_size') applyLook();
             if (path === 'show_button') syncMesButtons();
             if (path === 'api.use_tavern') render();
+            if (path === 'body_tag' || path === 'drop_tags' || path === 'drop_code') renderPeek();
         });
 
         var selTimer = null;
@@ -1738,7 +1862,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
-            cleanBody: cleanBody, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,
+            cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,
             clipTail: clipTail, fillMacros: fillMacros, buildRequest: buildRequest, tidyReply: tidyReply,
             markSegment: markSegment, rangesOf: rangesOf, exportMarkdown: exportMarkdown, countKinds: countKinds,
             normalizeApiUrl: normalizeApiUrl, modelsUrl: modelsUrl, defaultSettings: defaultSettings,

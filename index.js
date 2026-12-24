@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.7.0';
+    var VERSION = '0.7.1';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -1656,16 +1656,20 @@
         $p[0].style.setProperty('--mg-fs', clamp(parseInt(s.font_size, 10) || 17, 13, 26) + 'px');
     }
 
+    var shown = false;   // 面板现在是不是摊开着
+
     function showPanel() {
         if (!mountPanel()) return;
         applyLook();
         $('#mg_backdrop').show();
         $('#' + PANEL_ID).show();
+        shown = true;
     }
 
     function hidePanel() {
         $('#mg_backdrop').hide();
         $('#' + PANEL_ID).hide();
+        shown = false;
     }
 
     function panelOpen() { return $('#' + PANEL_ID).is(':visible'); }
@@ -2085,6 +2089,8 @@
     function render() {
         paintSoon();
         if (!HAS_DOM || !document.getElementById(PANEL_ID)) return;
+        /* 面板合着：不白白把整页重排一遍。每个打开面板的地方，打开之后都会再叫一次 render。 */
+        if (!shown) { freshIds = []; syncBusy(); return; }
         var $p = $('#' + PANEL_ID), $b = $('#mg_body');
         var keepScroll = $b.scrollTop();
         var draft = $('#mg_input').val() || '';
@@ -2576,11 +2582,11 @@
      * 点了「共读这篇」才动；不点，这一楼什么都不加。
      * ================================================================ */
 
-    var inp = { timer: 0, mo: null, io: null, generating: false, genAt: 0, revealed: {}, keys: (typeof WeakMap === 'function' ? new WeakMap() : null) };
+    var inp = { timer: 0, due: 0, lazy: 160, all: true, dirty: [], work: 0, mo: null, io: null, generating: false, genAt: 0, revealed: {}, keys: (typeof WeakMap === 'function' ? new WeakMap() : null) };
 
     /* 主模型正在写回复：这时候那一楼在不停重画，不去碰它。以酒馆自己挂在 body 上的记号为准，事件只管开头那几秒。 */
     function isGenerating() {
-        try { if (document.body.dataset.generating === 'true') return true; } catch (e) { }
+        try { if (document.body.getAttribute('data-generating') === 'true') return true; } catch (e) { }
         return inp.generating && Date.now() - inp.genAt < 4000;
     }
     var INP_SKIP = 'script,style,iframe,pre,code,details,summary,textarea,button,select,.mg-in-bub,.mg-in-bar';
@@ -2623,17 +2629,35 @@
         paintSoon(0);
     }
 
-    function paintSoon(ms) {
+    /* 约一次重画。mode：
+     *   不传   自己人叫的（批注变了、换聊天了、生成完了）：整页过一遍。
+     *   'watch' 盯梢叫的，动的那一楼上有我们画的东西（多半是被酒馆重画掉了）：马上去看那几楼。
+     *   'idle'  盯梢叫的，动的都是跟我们没关系的楼：不急；看完果然没事，下次就等更久再看——
+     *           别的扩展再怎么不停地动页面，我们也不陪着转。
+     * 已经约了更早的一次就不往后推，所以一直有动静也饿不着。 */
+    function paintSoon(ms, mode) {
         if (!HAS_DOM) return;
+        var wait = ms == null ? 120 : ms, due = Date.now() + wait;
+        if (!mode) { inp.all = true; inp.lazy = 160; }
+        if (inp.timer && inp.due <= due) return;
         clearTimeout(inp.timer);
-        inp.timer = setTimeout(function () { try { paintAll(); } catch (e) { try { console.warn('[页边] 原文共读没画上：', e); } catch (e2) { } } }, ms == null ? 120 : ms);
+        inp.due = due;
+        inp.timer = setTimeout(function () {
+            inp.timer = 0;
+            var did = 0;
+            try { did = paintAll() || 0; } catch (e) { try { console.warn('[页边] 原文共读没画上：', e); } catch (e2) { } }
+            if (mode === 'idle') inp.lazy = did ? 160 : Math.min((inp.lazy || 160) * 2, 1500);
+        }, wait);
     }
 
+    var BLOCK_TAGS = ' ADDRESS ARTICLE ASIDE BLOCKQUOTE CENTER DD DETAILS DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER FORM H1 H2 H3 H4 H5 H6 HEADER HR LI MAIN NAV OL P PRE SECTION TABLE TBODY TD TFOOT TH THEAD TR UL ';
+    /* 是不是「排在一行里」的元素。只看标签名和写在元素自己身上的 display，不去问浏览器算好的样式：
+     * 那一问会逼着它把刚改过的页面立刻重算一遍，画几十条线就是几十遍。 */
     function isInline(el) {
         if (!el || el.nodeType !== 1) return true;
-        var d = '';
-        try { d = window.getComputedStyle(el).display || ''; } catch (e) { }
-        return d.indexOf('inline') === 0 || d === 'contents' || d === 'ruby';
+        var d = el.style ? el.style.display : '';
+        if (d) return d.indexOf('inline') === 0 || d === 'contents';
+        return BLOCK_TAGS.indexOf(' ' + el.tagName + ' ') < 0;
     }
 
     /* 页面上的字连成一串（去空白、去记号），记下每个字在哪个文字节点的第几位 */
@@ -2714,6 +2738,7 @@
     }
 
     function unpaint(textEl) {
+        inp.work++;
         var bubs = textEl.querySelectorAll('.mg-in-bub'), i;
         for (i = 0; i < bubs.length; i++) bubs[i].parentNode.removeChild(bubs[i]);
         var marks = textEl.querySelectorAll('.mg-in-mark'), touched = [];
@@ -2843,88 +2868,144 @@
         return out.join('|');
     }
 
-    function paintMes(mesEl, id, msg, latest) {
-        var textEl = mesEl.querySelector('.mes_text');
-        if (!textEl) return;
-        var bar = mesEl.querySelector('.mg-in-bar');
-        if (textEl.querySelector('textarea')) {   // 正在编辑这一楼：让开
-            if (bar) bar.parentNode.removeChild(bar);
-            textEl.__mgSig = null;
+    function dropBar(st) {
+        if (st && st.bar) { if (st.bar.parentNode) st.bar.parentNode.removeChild(st.bar); st.bar = null; inp.work++; }
+    }
+
+    /* 一楼。env 是这一轮重画共用的东西（见 paintAll）。
+     * 我们在一楼上画过什么，记在那一楼的元素自己身上（__mg）：酒馆把整楼换掉，记录跟着没；只重画正文，记录还在，一对就知道被抹了。 */
+    function paintMes(mesEl, id, msg, env) {
+        var st = mesEl.__mg || null;
+        if (!msg || msg.is_user || msg.is_system) {
+            if (st) { if (st.n && st.text) unpaint(st.text); dropBar(st); mesEl.__mg = null; }
             return;
         }
-        var s = settings(), r = readingOfMsg(msg), on = !!(r && r.inplace);
-        var nm = names(r), sig = on ? sigOf(r, nm) : '';
-        var now = Date.now(), tail = textEl.__mgTail || [];
+        var r = env.byKey ? (env.byKey[keyOfMsg(msg)] || null) : null, on = !!r;
+        var want = on || (env.chip && id === env.latest && !env.gen);
+        if (!on && !want && !st) return;   // 绝大多数楼：没共读过，也不是最新一楼——看都不用看
+
+        var textEl = mesEl.querySelector('.mes_text');
+        if (!textEl) return;
+        if (!st || st.text !== textEl) st = mesEl.__mg = { text: textEl, sig: '', n: 0, tail: [], log: [], off: false, bar: null };
+        if (st.bar && st.bar.parentNode !== textEl.parentNode) st.bar = null;
+        if (textEl.querySelector('textarea')) {   // 正在编辑这一楼：让开
+            dropBar(st);
+            st.sig = null;
+            return;
+        }
+        var nm = { user: env.user, char: trim(r && r.name) || env.char, companion: env.companion };
+        var sig = on ? sigOf(r, nm) : '';
+        var now = Date.now();
 
         /* 正文里的划线和气泡 */
-        var have = textEl.querySelectorAll('[data-mg]').length;
-        var changed = textEl.__mgSig !== sig, wiped = !changed && (textEl.__mgN || 0) !== have;
+        var have = (st.n || on) ? textEl.querySelectorAll('[data-mg]').length : 0;
+        var changed = st.sig !== sig, wiped = !changed && st.n !== have;
         if (changed || wiped) {
             if (have) unpaint(textEl);
             /* 防乒乓：别的扩展（美化、前端卡）要是一直把我们画的抹掉，画几回就停手，不跟它对着耗。
              * 只数「被抹掉」的次数；批注自己变了（新划的、叉掉的）不算，还顺手给它重新来过的机会。 */
-            var log = changed ? [] : (textEl.__mgLog || []).filter(function (t) { return now - t < 10000; });
+            var log = changed ? [] : st.log.filter(function (t) { return now - t < 10000; });
             if (wiped) log.push(now);
-            textEl.__mgLog = log;
-            if (changed) textEl.__mgOff = false;
-            else if (log.length > 5) textEl.__mgOff = true;
-            textEl.__mgSig = sig; textEl.__mgN = 0; tail = [];
+            st.log = log;
+            if (changed) st.off = false;
+            else if (log.length > 5) st.off = true;
+            st.sig = sig; st.n = 0; st.tail = [];
             if (on) {
-                if (textEl.__mgOff) {
+                inp.work++;
+                if (st.off) {
                     for (var q = 0; q < r.items.length; q++) {
                         var o = r.items[q];
-                        if (o.kind !== 'hl' && !o.shut && !(o.kind === 'note' && (o.pending || o.error)) && (trim(o.text) || o.pending)) tail.push(o);
+                        if (o.kind !== 'hl' && !o.shut && !(o.kind === 'note' && (o.pending || o.error)) && (trim(o.text) || o.pending)) st.tail.push(o);
                     }
                 } else {
                     var got = drawInto(textEl, r, nm);
-                    textEl.__mgN = got.n; tail = got.tail;
+                    st.n = got.n; st.tail = got.tail;
                     watchReveal(mesEl);
                 }
             }
-            textEl.__mgTail = tail;
         }
 
         /* 楼下面那一小条：「共读这篇」／进度／收起 */
-        var want = on || (s.inplace_chip && id === latest && !isGenerating());
-        if (!want) { if (bar) bar.parentNode.removeChild(bar); return; }
-        var html = barHtml(r, on, tail, nm, !!textEl.__mgOff);
-        if (!bar) {
-            bar = document.createElement('div');
-            bar.className = 'mg-in-bar';
-            textEl.parentNode.insertBefore(bar, textEl.nextSibling);
+        if (!want) {
+            dropBar(st);
+            if (!st.n) mesEl.__mg = null;   // 这一楼上已经没有我们的东西了
+            return;
         }
-        if (bar.__mgHtml !== html) { bar.innerHTML = html; bar.__mgHtml = html; }
+        var html = barHtml(r, on, st.tail, nm, st.off);
+        if (!st.bar) {
+            var kids = textEl.parentNode.children;
+            for (var k = 0; k < kids.length; k++) if (kids[k].classList.contains('mg-in-bar')) st.bar = kids[k];
+            if (!st.bar) {
+                st.bar = document.createElement('div');
+                st.bar.className = 'mg-in-bar';
+                textEl.parentNode.insertBefore(st.bar, textEl.nextSibling);
+            }
+            st.bar.__mgHtml = null;
+        }
+        if (st.bar.__mgHtml !== html) { st.bar.innerHTML = html; st.bar.__mgHtml = html; inp.work++; }
     }
 
+    /* 过一遍。返回这一遍真的动了几处页面（0 = 白跑）。
+     * 酒馆的 getContext 每叫一次都现造一个大对象，所以整轮要用的东西在这儿取一次，不在每一楼里取。 */
     function paintAll() {
-        if (!HAS_DOM) return;
+        if (!HAS_DOM) return 0;
         var chatEl = document.getElementById('chat');
-        if (!chatEl) return;
-        var chat;
-        try { chat = ctx().chat || []; } catch (e) { return; }
+        if (!chatEl) return 0;
+        var c, s, book;
+        try { c = ctx(); s = settings(); book = getBook(false); } catch (e) { return 0; }
+        var chat = c.chat || [];
+        var env = {
+            chip: !!s.inplace_chip, gen: isGenerating(), latest: -1, byKey: null,
+            user: trim(c.name1) || '你', char: trim(c.name2) || '角色', companion: trim(s.companion) || '陪读人'
+        };
+        for (var j = chat.length - 1; j >= 0; j--) {
+            if (chat[j] && !chat[j].is_user && !chat[j].is_system && trim(chat[j].mes)) { env.latest = j; break; }
+        }
+        /* 只有「在原文上共读过」的篇目才需要去对楼；一篇都没有的话，连每楼的正文都不用洗 */
+        if (book) {
+            for (var b = 0; b < book.readings.length; b++) {
+                if (book.readings[b].inplace) (env.byKey || (env.byKey = Object.create(null)))[book.readings[b].key] = book.readings[b];
+            }
+        }
+        var all = inp.all, dirty = inp.dirty;
+        inp.all = false; inp.dirty = []; inp.work = 0;
         if (inp.mo) inp.mo.disconnect();
         try {
-            inp.conf = confSig();
-            var latest = latestReplyId(), nodes = chatEl.querySelectorAll('.mes[mesid]');
+            inp.conf = s.body_tag + '|' + s.drop_tags + '|' + s.drop_code + '|' + s.summary_tags;
+            var nodes = all ? chatEl.querySelectorAll('.mes[mesid]') : dirty;
             for (var i = 0; i < nodes.length; i++) {
-                var id = parseInt(nodes[i].getAttribute('mesid'), 10), msg = chat[id];
-                if (!msg || msg.is_user || msg.is_system) {
-                    var old = nodes[i].querySelector('.mg-in-bar');
-                    if (old) old.parentNode.removeChild(old);
-                    continue;
-                }
-                try { paintMes(nodes[i], id, msg, latest); } catch (e) { try { console.warn('[页边] 第 ' + id + ' 楼没画上：', e); } catch (e2) { } }
+                if (!all && !nodes[i].isConnected) continue;
+                var id = parseInt(nodes[i].getAttribute('mesid'), 10);
+                try { paintMes(nodes[i], id, chat[id], env); } catch (e) { try { console.warn('[页边] 第 ' + id + ' 楼没画上：', e); } catch (e2) { } }
             }
         } finally {
             inp.conf = null;
             watchChat();
         }
+        return inp.work;
     }
 
     function watchChat() {
         var chatEl = document.getElementById('chat');
         if (!chatEl || typeof MutationObserver !== 'function') return;
-        if (!inp.mo) inp.mo = new MutationObserver(function () { if (!isGenerating()) paintSoon(160); });
+        if (!inp.mo) {
+            inp.mo = new MutationObserver(function (recs) {
+                /* 主模型在写：那一楼每出一个字都在重画，不看、不记，写完了自有人叫一次整页的 */
+                if (isGenerating()) { inp.all = true; return; }
+                var ours = false;
+                for (var i = 0; i < recs.length && !inp.all; i++) {
+                    var t = recs[i].target, el = t && (t.nodeType === 1 ? t : t.parentElement);
+                    var m = el && el.closest ? el.closest('.mes') : null;
+                    if (!m) inp.all = true;                       // 动的是楼与楼之间：有楼进出，整页过一遍
+                    else {
+                        if (m.__mg) ours = true;
+                        if (inp.dirty.indexOf(m) < 0) { inp.dirty.push(m); if (inp.dirty.length > 12) inp.all = true; }
+                    }
+                }
+                if (inp.all || ours) paintSoon(160, 'watch');
+                else paintSoon(inp.lazy || 160, 'idle');
+            });
+        }
         inp.mo.observe(chatEl, { childList: true, subtree: true });
     }
 

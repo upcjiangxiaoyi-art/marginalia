@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.7.1';
+    var VERSION = '0.8.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -113,13 +113,29 @@
 
     /* 划线的交货格式。解析器靠它认哪句是原文、哪句是评语，所以由代码追加，不进编辑框。 */
     function noteFormat(max) {
-        max = clamp(parseInt(max, 10) || 3, 1, 8);
+        max = clamp(parseInt(max, 10) || 3, 1, 30);
+        var many;
+        if (max <= 1) many = '只挑 1 处。';
+        else if (max <= 3) many = '挑 1 到 ' + max + ' 处，宁少勿滥。';
+        /* 一口气读了好几段：给个下限，不然模型多半只划开头两三句就交差 */
+        else many = '这次一口气读了好几段，挑 ' + Math.max(2, Math.floor(max * 0.7)) + ' 到 ' + max + ' 处，从头到尾都要划到，别都挤在开头；同一句只划一次。';
         return '【怎么交】每处占一行：先用「」把原文里那一小句照抄下来，紧跟着写你的话。例如：\n' +
             '「照抄原文的一小句」你想说的话\n' +
             '引的那句必须出自「刚翻到的这段」，一字不差，不超过 30 个字，不要用省略号缩写。' +
-            (max > 1 ? '挑 1 到 ' + max + ' 处，宁少勿滥。' : '只挑 1 处。') +
+            many +
             '实在没有想划的，就只写一句不带「」的感想。除此之外什么都不要写。';
     }
+
+    /* 这一次翻了 n 段，最多让陪读人划几处：一段就是每段的份额；好几段就是 份额 × 段数，封顶在「整次最多」上。 */
+    function marksFor(s, n) {
+        var per = clamp(parseInt(s && s.marks_max, 10) || 3, 1, 6);
+        n = Math.max(1, parseInt(n, 10) || 1);
+        if (n <= 1) return per;
+        return clamp(per * n, 1, clamp(parseInt(s && s.marks_whole, 10) || 15, 1, 30));
+    }
+
+    /* 划这么多处，回复至少要留多少 token：一处是「原句 + 一句话」，按 120 算，再留 300 的余量 */
+    function tokensFor(max) { return 300 + clamp(parseInt(max, 10) || 3, 1, 30) * 120; }
 
     function fillMacros(tpl, names) {
         names = names || {};
@@ -147,6 +163,7 @@
             seg_size: 400,
             auto_note: true,
             marks_max: 3,
+            marks_whole: 15,      // 一口气读好几段（原文共读、一口气翻到底）时，整次最多划几处
             inplace_chip: true,   // 最新一篇回复下面放一颗「共读这篇」
             prior_floors: 2,
             read_budget: 6000,
@@ -707,7 +724,9 @@
 
         u.push(fillMacros(promptFor(kind, s), names));
         if (kind === 'note') u.push(noteFormat(o.max || s.marks_max));
-        return { system: sys.join('\n\n'), user: u.join('\n\n') };
+        var out = { system: sys.join('\n\n'), user: u.join('\n\n') };
+        if (kind === 'note') out.min_tokens = tokensFor(o.max || s.marks_max);
+        return out;
     }
 
     /* 模型回话的收尾：去思考块、去整段包着的引号。 */
@@ -775,7 +794,7 @@
     /* 把陪读人交上来的几行拆成划线。每行「原句」+ 评语；原句得在 from..to 这几段里找得到才算划线。
      * 返回 { marks:[{seg,s,e,quote,text}], plain }。一条划线都没拆出来时，plain 是整段话（当普通批注用）。 */
     function parseMarks(raw, segs, from, to, max) {
-        max = clamp(parseInt(max, 10) || 3, 1, 8);
+        max = clamp(parseInt(max, 10) || 3, 1, 30);
         var lines = String(raw == null ? '' : raw).split(/\n+/), marks = [], plain = [];
         for (var li = 0; li < lines.length; li++) {
             var line = trim(lines[li]).replace(/^(?:[-*·•]|\d+[.、)）])\s*/, '');
@@ -1072,7 +1091,8 @@
                     { role: 'system', content: req.system },
                     { role: 'user', content: req.user }
                 ],
-                max_tokens: clamp(parseInt(api.max_tokens, 10) || 1000, 100, 32000),
+                /* 一次要划十几处的时候，设置里那个数可能不够写完：不够就放宽到够，免得写到一半被掐断 */
+                max_tokens: clamp(Math.max(parseInt(api.max_tokens, 10) || 1000, req.min_tokens || 0), 100, 32000),
                 temperature: api.temperature == null || api.temperature === '' ? 0.9 : Number(api.temperature),
                 stream: true
             }),
@@ -1468,8 +1488,8 @@
     }
 
     function requestNote(r, seg, from) {
-        /* 一口气读好几段的，能划的处数跟着多（每段的份额 × 段数，最多 8 处） */
-        var max = clamp((parseInt(settings().marks_max, 10) || 3) * (seg - from + 1), 1, 8);
+        /* 一口气读好几段的，能划的处数跟着多（每段的份额 × 段数，封顶在设置里的「整次最多」） */
+        var max = marksFor(settings(), seg - from + 1);
         var item = { id: uid('n'), seg: seg, kind: 'note', text: '', from: from, to: seg, max: max, batch: uid('b'), at: nowIso() };
         r.items.push(item);
         writeInto(r, item, 'note', function () { return { seg: seg, from: from, skip: item.id, max: item.max }; }, function (text) { settleNote(r, item, text); });
@@ -1995,7 +2015,11 @@
         html += field('每段大约多少字', '<input type="number" inputmode="numeric" data-set="seg_size" value="' + esc(s.seg_size) + '" min="80" max="4000" step="20">', '只影响之后新摊开的篇目，读到一半的不重切。');
         html += '<label class="mg-check"><input type="checkbox" data-set="auto_note"' + (s.auto_note ? ' checked' : '') + '><span>每翻一段，陪读人自己把喜欢的地方划出来</span></label>';
         html += '<label class="mg-check"><input type="checkbox" data-set="inplace_chip"' + (s.inplace_chip ? ' checked' : '') + '><span>最新一篇回复下面放一颗「共读这篇」（点了才读，就在原文那一楼上划）</span></label>';
-        html += field('每段最多划几处', '<input type="number" inputmode="numeric" data-set="marks_max" value="' + esc(s.marks_max) + '" min="1" max="6">');
+        html += '<div class="mg-pair">' +
+            field('每段最多划几处', '<input type="number" inputmode="numeric" data-set="marks_max" value="' + esc(s.marks_max) + '" min="1" max="6">') +
+            field('一口气读完时最多划几处', '<input type="number" inputmode="numeric" data-set="marks_whole" value="' + esc(s.marks_whole) + '" min="1" max="30">') +
+            '</div>';
+        html += '<div class="mg-field-h" style="margin:-4px 0 10px">一口气读（原文上的「共读这篇」、面板里的「一口气翻到底」）按「每段几处 × 段数」算，篇幅短的自然少，长的最多划到右边这个数。处数多、上面「最长回复」不够写完时，会自动放宽。</div>';
         html += field('已读正文最多带多少字', '<input type="number" inputmode="numeric" data-set="read_budget" value="' + esc(s.read_budget) + '" min="500" max="60000" step="500">', '这一篇里已经翻开的部分。超过时只带离现在最近的。');
         html += '</div>';
 
@@ -3198,7 +3222,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
-            looseOf: looseOf, findLoose: findLoose, hintOf: hintOf, beforeOf: beforeOf, anchorOf: anchorOf, bubblesOf: bubblesOf, filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
+            marksFor: marksFor, tokensFor: tokensFor, looseOf: looseOf, findLoose: findLoose, hintOf: hintOf, beforeOf: beforeOf, anchorOf: anchorOf, bubblesOf: bubblesOf, filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
             summaryTagNames: summaryTagNames, summaryOf: summaryOf, buildRecap: buildRecap, pickLoreEntries: pickLoreEntries, buildLore: buildLore,
             locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,

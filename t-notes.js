@@ -139,11 +139,23 @@ eq([m.hintOf(rh, { seg: 0, s: 0 }), m.hintOf(rh, { seg: 1, s: 0 }), m.hintOf(rh,
 eq(m.hintOf({ segs: [], items: [] }, { seg: 0 }), 0, '原文：空篇不炸');
 
 /* ---- 一口气读好几段：能划的处数跟着多，封顶 8 ---- */
-eq(/挑 1 到 8 处/.test(m.noteFormat(8)) && /挑 1 到 8 处/.test(m.noteFormat(99)), true, '处数：最多 8 处');
+eq([/只挑 1 处/.test(m.noteFormat(1)), /挑 1 到 3 处，宁少勿滥/.test(m.noteFormat(3))], [true, true], '处数：一段一段读的时候，说法和原来一样');
+eq([/挑 2 到 4 处/.test(m.noteFormat(4)), /挑 4 到 6 处/.test(m.noteFormat(6)), /挑 10 到 15 处/.test(m.noteFormat(15)), /挑 21 到 30 处/.test(m.noteFormat(99))], [true, true, true, true], '处数：一口气读好几段时给个范围（下限约七成），封顶 30');
+eq(/从头到尾都要划到，别都挤在开头/.test(m.noteFormat(15)) && !/从头到尾/.test(m.noteFormat(3)), true, '处数：处数多的时候才提醒前中后都要划到');
+var S0 = m.defaultSettings();
+eq(S0.marks_whole, 15, '处数：一口气读完，默认最多 15 处');
+eq([m.marksFor(S0, 1), m.marksFor(S0, 2), m.marksFor(S0, 4), m.marksFor(S0, 5), m.marksFor(S0, 9)], [3, 6, 12, 15, 15], '处数：每段的份额 × 段数，短的少、长的封顶 15');
+eq([m.marksFor({ marks_max: 1, marks_whole: 15 }, 6), m.marksFor({ marks_max: 6, marks_whole: 8 }, 6), m.marksFor({ marks_max: 3, marks_whole: 99 }, 20)], [6, 8, 30], '处数：跟着设置走，怎么填都不超过 30');
+eq([m.marksFor({}, 0), m.marksFor(null, 3)], [3, 9], '处数：设置缺了、段数怪了也不炸');
+eq([m.tokensFor(3), m.tokensFor(15), m.tokensFor(99)], [660, 2100, 3900], '处数：划得多，回复要留的长度跟着涨');
+var tooMany = Array.from({ length: 40 }, function (_, i) { return '「第' + (i + 10) + '句话在这里」评' + i; }).join('\n');
+var longSeg = Array.from({ length: 40 }, function (_, i) { return '第' + (i + 10) + '句话在这里。'; }).join('');
+eq([m.parseMarks(tooMany, [longSeg], 0, 0, 15).marks.length, m.parseMarks(tooMany, [longSeg], 0, 0, 99).marks.length], [15, 30], '处数：交多了只收到上限为止');
 var rq = { key: 'k', mes: 3, name: '她', title: 't', segs: ['第一段。', '第二段。', '第三段。'], cursor: 2, items: [] };
 var reqAll = m.buildRequest('note', rq, { seg: 2, from: 0, max: 7, names: { user: '我', char: '她', companion: '猫猫' } });
 var uAll = reqAll.user || (reqAll.messages && reqAll.messages[1] && reqAll.messages[1].content) || JSON.stringify(reqAll);
-eq(/挑 1 到 7 处/.test(uAll), true, '处数：这一次要几处，由这一次说了算');
+eq(/挑 4 到 7 处/.test(uAll), true, '处数：这一次要几处，由这一次说了算');
+eq([reqAll.min_tokens, m.buildRequest('ask', rq, { seg: 2, names: { user: '我', char: '她', companion: '猫猫' } }).min_tokens], [300 + 7 * 120, undefined], '处数：划线的请求带着「回复至少留多长」，问话的不带');
 eq(/第一段。[\s\S]*第二段。[\s\S]*第三段。/.test(uAll), true, '处数：整篇三段都在「刚翻到的这段」里');
 
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');

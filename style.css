@@ -1262,6 +1262,11 @@
     font-style: normal;
 }
 
+/* 正文字数：一行很小的灰字，不抢正文 */
+#chat .mes .mg-in-cnt { font-size: 0.9em; line-height: 1.5; opacity: 0.6; letter-spacing: 0.02em; -webkit-user-select: none; user-select: none; }
+#chat .mes .mg-in-bar > .mg-in-row + .mg-in-cnt, #chat .mes .mg-in-bar > .mg-in-tail + .mg-in-cnt { margin-top: 0.35em; }
+#chat .mes .mg-in-bar > .mg-in-cnt + .mg-in-row { margin-top: 0.2em; }
+
 /* 放在正文上面的那一排：不用给换回复箭头让位；定个最小高度，按钮换成一行字时正文不跟着跳 */
 #chat .mes .mg-in-bar.mg-in-top { margin: 0.1em 0 0.55em; padding-right: 0; }
 #chat .mes .mg-in-bar.mg-in-top .mg-in-row { min-height: 30px; }

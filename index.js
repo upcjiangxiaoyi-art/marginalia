@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.12.0';
+    var VERSION = '0.13.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -211,6 +211,7 @@
             inplace_chip: true,   // 最新一篇回复下面放一颗「共读这篇」
             inplace_fold: true,   // 原文上的批注先收着，点红线才打开（false：一划上就摊开）
             inplace_pos: 'top',   // 「共读这篇」「讲解这篇」那一排放在这一楼正文的上面（top）还是下面（bottom）
+            count_pos: 'end',     // 每一篇回复的正文字数标在哪儿：正文结尾（end）、开头（start）、不标（off）
             prior_floors: 2,
             read_budget: 6000,
             summary_tags: 'report,摘要',
@@ -346,35 +347,74 @@
      *   kind = note（陪读人的批注）| ta（陪读人回话）| me（你问的）| mine（你自己的批注）| hl（划线） */
     function blankBook() { return { v: 1, readings: [] }; }
 
+    var KINDS = ' note ta me mine hl ';
+    function strOf(v, max) { var t = v == null ? '' : String(v); return max && t.length > max ? t.slice(0, max) : t; }
+
+    /* 记在条目上、但不跟着聊天文件存盘的东西（报错的原话、读后感写到一半的草稿）。
+     * 接口报错里可能带着账号、半截密钥之类的字，不该进聊天文件。 */
+    function stash(obj, key, value) {
+        try { Object.defineProperty(obj, key, { value: value, enumerable: false, configurable: true, writable: true }); }
+        catch (e) { obj[key] = value; }
+    }
+
+    /* 账本从盘上读出来先体检一遍。聊天文件可能是别人给的，里面每一样都当外来的看：
+     * 该是字的变成字，该是数的变成数，不认识的条目丢掉——后面往页面上摆的时候才不会被夹带东西。 */
     function sanitizeBook(book) {
         if (!isObject(book)) return blankBook();
+        delete book.__checked;   // 老版本的体检记号；文件里带着它也不作数（见 getBook）
         if (!isArray(book.readings)) book.readings = [];
-        var keep = [];
+        var keep = [], NUMS = ['s', 'e', 'from', 'to', 'max'], FLAGS = ['shut', 'open', 'g', 'sum'], k, f;
         for (var i = 0; i < book.readings.length; i++) {
             var r = book.readings[i];
             if (!isObject(r) || !isArray(r.segs) || !r.segs.length) continue;
+            for (k = 0; k < r.segs.length; k++) if (typeof r.segs[k] !== 'string') r.segs[k] = strOf(r.segs[k]);
+            r.key = strOf(r.key, 200); r.name = strOf(r.name, 200); r.title = strOf(r.title, 300);
+            r.created = strOf(r.created, 40); r.updated = strOf(r.updated, 40);
+            r.mes = Math.max(0, parseInt(r.mes, 10) || 0);
+            r.swipe = Math.max(0, parseInt(r.swipe, 10) || 0);
             r.cursor = clamp(parseInt(r.cursor, 10) || 0, 0, r.segs.length - 1);
             if (!isArray(r.items)) r.items = [];
             var items = [];
-            for (var k = 0; k < r.items.length; k++) {
+            for (k = 0; k < r.items.length; k++) {
                 var it = r.items[k];
-                if (!isObject(it)) continue;
+                if (!isObject(it) || typeof it.kind !== 'string' || KINDS.indexOf(' ' + it.kind + ' ') < 0) continue;
                 /* 上次没写完就关了页面的：有半截留半截，一个字没有的丢掉 */
                 if (it.pending || it.error) {
                     delete it.pending; delete it.error;
                     if (it.kind === 'note' || (!trim(it.text) && it.kind === 'ta')) continue;
                 }
+                it.id = strOf(it.id, 80) || uid('x');
+                it.text = strOf(it.text);
+                if (it.quote != null) it.quote = strOf(it.quote);
+                if (it.tip != null) it.tip = strOf(it.tip);
+                if (it.re != null) it.re = strOf(it.re, 80);
+                if (it.batch != null) it.batch = strOf(it.batch, 80);
+                if (it.at != null) it.at = strOf(it.at, 40);
+                for (f = 0; f < NUMS.length; f++) {
+                    if (it[NUMS[f]] == null) continue;
+                    var n = parseInt(it[NUMS[f]], 10);
+                    if (isNaN(n)) delete it[NUMS[f]]; else it[NUMS[f]] = n;
+                }
+                for (f = 0; f < FLAGS.length; f++) {
+                    if (it[FLAGS[f]] != null && typeof it[FLAGS[f]] !== 'boolean' && typeof it[FLAGS[f]] !== 'number') it[FLAGS[f]] = it[FLAGS[f]] ? 1 : 0;
+                }
+                /* 空壳：陪读人的一条里既没话、也没划线、也没建议（多半是上回没读成留下的），不留 */
+                if ((it.kind === 'note' || it.kind === 'ta') && !trim(it.text) && !trim(it.quote) && !trim(it.tip)) continue;
                 it.seg = clamp(parseInt(it.seg, 10) || 0, 0, r.segs.length - 1);
                 items.push(it);
             }
             r.items = items;
-            delete r.closing_pending; delete r.closing_error;
+            delete r.closing_pending; delete r.closing_error; delete r.closing_draft;
             if (typeof r.closing !== 'string') r.closing = '';
+            /* 摊开过、但什么都没留下的篇目不占地方：每一篇都存着一整份正文，聊天文件每存一次都要带着它 */
+            if (!items.length && !trim(r.closing) && (r.inplace || !r.cursor)) continue;
             keep.push(r);
         }
         book.readings = keep;
         return book;
     }
+
+    var checkedBooks = typeof WeakSet === 'function' ? new WeakSet() : { has: function () { return false; }, add: function () { } };
 
     function getBook(create) {
         var c = ctx();
@@ -386,11 +426,12 @@
             meta[EXT] = blankBook();
             born = true;
         }
-        if (!meta[EXT].__checked) {
+        if (!checkedBooks.has(meta[EXT])) {
             /* 体检只在账本刚从盘上读出来时做一次——读到一半再做，会把「正在写」的占位当成上次的残留清掉。
-             * 标记不可枚举：不随账本存盘，换聊天后新对象自然重新体检。 */
+             * 体检过没有，记在我们自己手里，不记在账本上：记在账本上的话，文件里写一句「体检过了」就能混过去。
+             * 换聊天后是新对象，自然重新体检。 */
             if (!born) sanitizeBook(meta[EXT]);
-            try { Object.defineProperty(meta[EXT], '__checked', { value: true, enumerable: false }); } catch (e) { }
+            checkedBooks.add(meta[EXT]);
         }
         return meta[EXT];
     }
@@ -411,8 +452,8 @@
     function innerOfTag(text, tag) {
         var name = escRe(tag);
         var re = new RegExp('<' + name + '(?=[\\s>/])[^>]*>([\\s\\S]*?)<\\/' + name + '\\s*>', 'gi');
-        var out = [], m;
-        while ((m = re.exec(text))) out.push(m[1]);
+        var out = [], m, paired = text.slice(0, lastCloseOf(text, name));   // 成对的只可能在最后一个结尾之前
+        while ((m = re.exec(paired))) out.push(m[1]);
         if (out.length) return out.join('\n\n');
         /* 只有开头没有结尾（被截断的回复）：取开头之后的全部 */
         var open = new RegExp('<' + name + '(?=[\\s>/])[^>]*>', 'i').exec(text);
@@ -453,6 +494,13 @@
     }
 
     /* 把一条酒馆消息洗成能读的正文：去思考块、状态栏、HTML 和 Markdown 记号。 */
+    /* 最后一个 </名字> 到哪儿为止（没有就是 0） */
+    function lastCloseOf(text, nameRe) {
+        var re = new RegExp('<\\/' + nameRe + '\\s*>', 'gi'), m, cut = 0;
+        while ((m = re.exec(text))) cut = m.index + m[0].length;
+        return cut;
+    }
+
     function cleanBody(raw, opts) {
         opts = opts || {};
         var t = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n');
@@ -468,7 +516,9 @@
             var name = trim(drops[i]).replace(/^<|>$/g, '');
             if (!name) continue;
             var n = escRe(name);
-            t = t.replace(new RegExp('<' + n + '(?=[\\s>/])[^>]*>[\\s\\S]*?<\\/' + n + '\\s*>', 'gi'), '');
+            /* 成对的标签只在最后一个结尾之前找：后面那些没有结尾的开头，一个个扫到底是平方级的活（十万字能卡好几秒） */
+            var cut = lastCloseOf(t, n);
+            if (cut) t = t.slice(0, cut).replace(new RegExp('<' + n + '(?=[\\s>/])[^>]*>[\\s\\S]*?<\\/' + n + '\\s*>', 'gi'), '') + t.slice(cut);
             /* 有的模型只吐结尾标签：结尾之前的都是思考 */
             if (/^think/i.test(name)) {
                 var close = new RegExp('<\\/' + n + '\\s*>', 'i').exec(t);
@@ -476,7 +526,8 @@
             }
         }
 
-        t = t.replace(/<!--[\s\S]*?-->/g, '');
+        var cmt = t.lastIndexOf('-->');
+        if (cmt >= 0) t = t.slice(0, cmt + 3).replace(/<!--[\s\S]*?-->/g, '') + t.slice(cmt + 3);
         if (opts.drop_code !== false) t = t.replace(/```[\s\S]*?```/g, '');
         t = t.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6]|tr|blockquote)\s*>/gi, '\n');
         t = t.replace(/<\/?[a-zA-Z\u4e00-\u9fa5_][^<>\n]{0,200}>/g, '');
@@ -485,7 +536,7 @@
 
         t = t.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '');
         t = t.replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, '');
-        t = t.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2');
+        t = t.replace(/(\*\*|__)(?=\S)([\s\S]{0,600}?\S)\1/g, '$2');   // 有上限：一直找不到另一半的时候不会越找越远
         t = t.replace(/(^|[^*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, '$1$2');
         t = t.replace(/^[ \t]*>[ \t]?/gm, '');
 
@@ -554,9 +605,32 @@
         return first.length > 22 ? first.slice(0, 22) + '…' : first;
     }
 
+    /* 正文字数，照写文档的软件那样数：汉字、标点一个算一个；连着的字母数字算一个词；空白和漏网的 Markdown 记号不算。
+     * 一遍扫完，不建中间的字符串——每一楼都要数一回。 */
+    function countText(text) {
+        var t = String(text == null ? '' : text), n = 0, inWord = false;
+        for (var i = 0; i < t.length; i++) {
+            var c = t.charCodeAt(i);
+            var alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 0xC0 && c <= 0x24F && c !== 0xD7 && c !== 0xF7);
+            if (alnum) { if (!inWord) { n++; inWord = true; } continue; }
+            /* 词中间的撇号、连字符、小数点：don't、well-known、3.5 各算一个词 */
+            if (inWord && (c === 39 || c === 0x2019 || c === 45 || c === 46) && i + 1 < t.length) {
+                var d = t.charCodeAt(i + 1);
+                if ((d >= 48 && d <= 57) || (d >= 65 && d <= 90) || (d >= 97 && d <= 122) || (d >= 0xC0 && d <= 0x24F)) continue;
+            }
+            inWord = false;
+            if (c <= 32 || c === 0xA0 || c === 0x3000 || c === 0xFEFF || (c >= 0x2000 && c <= 0x200F) || c === 0x2028 || c === 0x2029) continue;   // 空白、零宽
+            if (c === 42 || c === 96 || c === 126) continue;      // * ` ~
+            if (c >= 0xDC00 && c <= 0xDFFF) continue;             // 生僻字、表情占两格，只数前一格
+            if (c >= 0xFE00 && c <= 0xFE0F) continue;             // 表情的变体记号
+            n++;
+        }
+        return n;
+    }
+
     function totalChars(segs, from, to) {
         var n = 0;
-        for (var i = from; i <= to && i < segs.length; i++) n += segs[i].length;
+        for (var i = from; i <= to && i < segs.length; i++) n += countText(segs[i]);
         return n;
     }
 
@@ -1108,7 +1182,7 @@
         throw new Error('模型返回成功，但正文是空的。');
     }
 
-    function readStream(res, onProgress) {
+    function readStream(res, onProgress, tick) {
         if (!res.body || !res.body.getReader) return res.text().then(extractFromJsonText);
         var reader = res.body.getReader(), dec = new TextDecoder('utf-8');
         var buf = '', full = '', raw = '';
@@ -1134,6 +1208,7 @@
                     if (trim(full)) return full;
                     return extractFromJsonText(raw);   // 有的中转不理 stream:true，整包回 JSON
                 }
+                if (tick) tick();   // 有东西过来了：超时重新计
                 var chunk = dec.decode(step.value, { stream: true });
                 if (raw.length < 200000) raw += chunk;
                 buf += chunk;
@@ -1154,16 +1229,23 @@
         return '';
     }
 
-    var aborter = null;   // 正在飞的那一个请求
+    var aborters = [];    // 正在飞的请求（平时只有一个；这时候点「测试」会多一个）
+    var tavernStops = []; // 走酒馆连接的请求掐不断，只能「不等了」：这里是各自的不等了
+    function dropAborter(c) { var i = aborters.indexOf(c); if (i >= 0) aborters.splice(i, 1); }
 
     function callStandalone(req, onProgress, api) {
         if (!trim(api.url)) return Promise.reject(new Error('还没填陪读人的连接地址。到「设置 · 连接」里填。'));
         if (!trim(api.model)) return Promise.reject(new Error('还没填模型名。到「设置 · 连接」里填。'));
         var controller = typeof AbortController === 'function' ? new AbortController() : null;
-        aborter = controller;
+        if (controller) aborters.push(controller);
         var timeoutMs = clamp(parseInt(api.timeout_s, 10) || 120, 20, 900) * 1000;
-        var timedOut = false;
-        var timer = setTimeout(function () { timedOut = true; if (controller) controller.abort(); }, timeoutMs);
+        var timedOut = false, timer = 0;
+        /* 等的是「下一个字」，不是「整篇写完」：每来一截就重新计时，写得慢但一直在写的不会被掐断。
+         * 另有一道总闸（15 分钟），防那种一直发空包、永远不结束的。 */
+        function arm() { clearTimeout(timer); timer = setTimeout(function () { timedOut = true; if (controller) controller.abort(); }, timeoutMs); }
+        var hard = setTimeout(function () { timedOut = true; if (controller) controller.abort(); }, 15 * 60 * 1000);
+        function done() { clearTimeout(timer); clearTimeout(hard); dropAborter(controller); }
+        arm();
         return fetch(normalizeApiUrl(api.url), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (api.key || '') },
@@ -1187,13 +1269,13 @@
             }
             var type = res.headers && res.headers.get ? String(res.headers.get('content-type') || '') : '';
             if (/application\/json/i.test(type)) return res.text().then(extractFromJsonText);
-            return readStream(res, onProgress);
+            return readStream(res, onProgress, arm);
         }).then(function (out) {
-            clearTimeout(timer); aborter = null;
+            done();
             return out;
         }, function (e) {
-            clearTimeout(timer); aborter = null;
-            if (timedOut) throw new Error('等了 ' + Math.round(timeoutMs / 1000) + ' 秒还没写完，先停了。');
+            done();
+            if (timedOut) throw new Error('等了 ' + Math.round(timeoutMs / 1000) + ' 秒没等到下一个字，先停了。');
             if (e && e.name === 'AbortError') { var stop = new Error('停了。'); stop.code = 'STOPPED'; throw stop; }
             if (e && /Failed to fetch|NetworkError|Load failed/i.test(String(e.message))) {
                 throw new Error('连不上这个地址（网络不通，或对方不允许浏览器直连）。可以改勾「用酒馆当前连接」。');
@@ -1207,11 +1289,26 @@
         if (typeof c.generateRaw !== 'function') {
             return Promise.reject(new Error('这个酒馆版本没有 generateRaw，请改填独立连接。'));
         }
-        return Promise.resolve().then(function () {
-            return c.generateRaw({ prompt: req.user, systemPrompt: req.system });
-        }).then(function (out) {
-            if (trim(out)) return String(out);
-            throw new Error('酒馆连接返回是空的。');
+        /* 酒馆这条线不流式、也掐不断。所以我们这头得自己会放手：点了停、等太久，就不等了，
+         * 不然后面排着的请求全卡在它身上。它自己在酒馆那头写完也就写完了，结果不要。 */
+        var waitMs = Math.max(clamp(parseInt(settings().api.timeout_s, 10) || 120, 20, 900) * 1000, 5 * 60 * 1000);
+        return new Promise(function (resolve, reject) {
+            var over = false;
+            function finish(err, out) {
+                if (over) return;
+                over = true;
+                clearTimeout(timer);
+                var i = tavernStops.indexOf(stop); if (i >= 0) tavernStops.splice(i, 1);
+                if (err) reject(err); else resolve(out);
+            }
+            function stop() { var e = new Error('停了。'); e.code = 'STOPPED'; finish(e); }
+            var timer = setTimeout(function () { finish(new Error('等了 ' + Math.round(waitMs / 60000) + ' 分钟，酒馆连接还没写完，先不等了。')); }, waitMs);
+            tavernStops.push(stop);
+            Promise.resolve().then(function () {
+                return c.generateRaw({ prompt: req.user, systemPrompt: req.system });
+            }).then(function (out) {
+                if (trim(out)) finish(null, String(out)); else finish(new Error('酒馆连接返回是空的。'));
+            }, function (e) { finish(e || new Error('酒馆连接没写成。')); });
         });
     }
 
@@ -1274,7 +1371,9 @@
 
     function stopAll(quiet) {
         epoch++;
-        try { if (aborter) aborter.abort(); } catch (e) { }
+        var fly = aborters.slice(), wait = tavernStops.slice(), q;
+        for (q = 0; q < fly.length; q++) { try { fly[q].abort(); } catch (e) { } }
+        for (q = 0; q < wait.length; q++) { try { wait[q](); } catch (e) { } }
         var books = [];
         try { var b = getBook(false); if (b) books = b.readings; } catch (e) { }
         for (var x = 0; x < books.length; x++) {
@@ -1288,7 +1387,7 @@
                 keep.push(it);
             }
             r.items = keep;
-            delete r.closing_pending;
+            delete r.closing_pending; delete r.closing_draft;
         }
         if (!quiet) { saveBook(); render(); }
     }
@@ -1317,8 +1416,8 @@
         return (msg && msg.extra && typeof msg.extra.display_text === 'string' && trim(msg.extra.display_text)) ? msg.extra.display_text : String(msg && msg.mes || '');
     }
 
-    function bodyOf(msg) {
-        var s = settings();
+    function bodyOf(msg, s) {
+        s = s || settings();
         /* 摘要标签是给陪读人垫前情用的，不是要读的正文：跟着一起剔掉 */
         var drops = tagList(s.drop_tags).concat(summaryTagNames(s.summary_tags)).join(',');
         return cleanBody(rawOf(msg), { body_tag: s.body_tag, drop_tags: drops, drop_code: s.drop_code });
@@ -1332,11 +1431,30 @@
     }
 
     /* 前情：这一篇之前的几层楼。只用来交代来龙去脉，和「读到哪」无关。 */
+    /* 「这一篇之前」到第几楼为止（不含）。楼层号是摊开时记的，前面的楼后来被删了，它就偏大——
+     * 偏大的话「前情」会把这一篇自己装进去，还没翻开的段落就出门了。所以按正文指纹认：
+     * 记的那一楼还是它，就用记的；不是了，往前找它搬到了哪儿。前面找不到（换了一版回复、改了取正文的办法），才用记的。 */
+    function endOf(r) {
+        var chat = ctx().chat || [], end = clamp(parseInt(r.mes, 10) || 0, 0, chat.length);
+        if (!r.key) return end;
+        var s = settings(), hadConf = inp.conf, hadS = inp.s;
+        inp.conf = s.body_tag + '|' + s.drop_tags + '|' + s.drop_code + '|' + s.summary_tags; inp.s = s;   // 往前找的时候设置只取一次
+        try {
+            var at = chat[end];
+            if (at && !at.is_user && keyOfMsg(at) === r.key) return end;
+            for (var i = end - 1; i >= 0; i--) {
+                var m = chat[i];
+                if (m && !m.is_user && keyOfMsg(m) === r.key) { r.mes = i; return i; }
+            }
+            return end;
+        } finally { inp.conf = hadConf; inp.s = hadS; }
+    }
+
     function priorFloors(r) {
         var s = settings(), n = clamp(parseInt(s.prior_floors, 10) || 0, 0, 20), out = [];
         if (!n) return out;
         var chat = ctx().chat || [];
-        for (var i = Math.min(r.mes, chat.length) - 1; i >= 0 && out.length < n; i--) {
+        for (var i = endOf(r) - 1; i >= 0 && out.length < n; i--) {
             var m = chat[i];
             if (!m || m.is_system) continue;
             var t = bodyOf(m);
@@ -1363,7 +1481,7 @@
         if (!budget) return buildRecap([], 0);
         var chat = ctx().chat || [], tags = summaryTagNames(s.summary_tags), floors = [];
         /* 紧挨着的那几层已经在「前情」里给了全文，摘要从它们前面开始 */
-        var near = clamp(parseInt(s.prior_floors, 10) || 0, 0, 20), skip = 0, end = Math.min(r.mes, chat.length);
+        var near = clamp(parseInt(s.prior_floors, 10) || 0, 0, 20), skip = 0, end = endOf(r);
         for (var i = end - 1; i >= 0; i--) {
             var m = chat[i];
             if (!m || m.is_system) continue;
@@ -1504,6 +1622,8 @@
     function touch(r) { r.updated = nowIso(); saveBook(); }
 
     /* 让陪读人往一条页边条目里写字。item 已经在账本里占好位置了。 */
+    var EMPTY_REPLY = '回了个空的：多半是只写了思考，没写到正文就到头了。把「最长回复」调大一点，或者换个模型再试。';
+
     function writeInto(r, item, kind, buildOpts, settle) {
         var token = chatToken();
         item.pending = true;
@@ -1519,20 +1639,24 @@
                 });
             }).then(function (out) {
                 if (!alive() || (token && chatToken() !== token)) return;
-                item.text = tidyReply(out);
+                var text = tidyReply(out);
+                /* 回了个空的（只写了思考、没写到正文就到头了）：算没写成，给重试；不能当成「读过了」 */
+                if (!trim(text)) { item.text = ''; fail(new Error(EMPTY_REPLY)); return; }
+                item.text = text;
                 delete item.pending;
                 item.at = nowIso();
                 if (settle) settle(item.text);
                 touch(r);
                 render();
-            }, function (e) {
+            }, fail);
+            function fail(e) {
                 if (!alive()) return;
                 delete item.pending;
                 if (e && e.code === 'STOPPED') { if (!trim(item.text) || settle) dropItem(r, item.id); }
-                else if (settle) { item.text = ''; item.error = trim(e && e.message || e) || '没划成。'; }
-                else item.error = trim(e && e.message || e) || '没写成。';
+                else if (settle) { item.text = ''; stash(item, 'error', trim(e && e.message || e) || '没划成。'); }
+                else stash(item, 'error', trim(e && e.message || e) || '没写成。');
                 render();
-            });
+            }
         });
     }
 
@@ -1634,31 +1758,38 @@
         var token = chatToken();
         r.closing_pending = true;
         delete r.closing_error;
-        var before = r.closing, mode = modeOf(settings().mode);
-        r.closing = '';
+        var mode = modeOf(settings().mode);
+        /* 新的一版先写在草稿里（不存盘），写成了才换掉旧的：半路停了、换聊天了、没写成，旧的那一版都还在 */
+        stash(r, 'closing_draft', '');
         enqueue(function (alive) {
             return ensureBooks().then(null, function () { }).then(function () {
                 if (!alive()) { var gone = new Error('STOPPED'); gone.code = 'STOPPED'; throw gone; }
                 var req = buildRequest('closing', r, requestOpts(r, { mode: mode }));
                 return callModel('closing', req, function (full) {
                     if (!alive()) return;
-                    r.closing = tidyReply(full);
-                    $('#mg_closing_text').text(r.closing);
+                    r.closing_draft = tidyReply(full);
+                    $('#mg_closing_text').text(r.closing_draft);
                 });
             }).then(function (out) {
                 if (!alive() || (token && chatToken() !== token)) return;
-                r.closing = tidyReply(out);
-                delete r.closing_pending;
+                var text = tidyReply(out);
+                if (!trim(text)) { fail(new Error(EMPTY_REPLY)); return; }
+                r.closing = text;
+                delete r.closing_pending; delete r.closing_draft;
                 if (mode === 'gloss') r.closing_g = 1; else delete r.closing_g;
                 touch(r);
                 render();
-            }, function (e) {
+            }, fail);
+            function fail(e) {
                 if (!alive()) return;
-                delete r.closing_pending;
-                if (!trim(r.closing)) r.closing = before;
-                if (!(e && e.code === 'STOPPED')) r.closing_error = trim(e && e.message || e) || '没写成。';
+                var draft = r.closing_draft;
+                delete r.closing_pending; delete r.closing_draft;
+                if (!(e && e.code === 'STOPPED')) {
+                    if (!trim(r.closing) && trim(draft)) r.closing = draft;   // 以前没写过，这回写了半截：留半截
+                    stash(r, 'closing_error', trim(e && e.message || e) || '没写成。');
+                }
                 render();
-            });
+            }
         });
         render();
     }
@@ -1786,7 +1917,9 @@
         shown = false;
     }
 
-    function panelOpen() { return $('#' + PANEL_ID).is(':visible'); }
+    /* 面板开着吗。用自己记的，不去问浏览器「看不看得见」：那一问会逼它把整页版面当场重算一遍，
+     * 而这句话在换聊天、在聊天页上选字的时候都要问。 */
+    function panelOpen() { return shown; }
 
     function syncBusy() {
         if (!HAS_DOM || typeof $ !== 'function') return;
@@ -1806,7 +1939,7 @@
     /* bub：钉在那句话下面的小气泡（窄屏用）。原句就在上面划着，气泡里不再抄一遍；右上角能叉掉。
      * pinned：排在这一段后面的那一份，窄屏时既然有气泡（或者被叉掉了）就不再显示。 */
     function itemHtml(it, nm, bub, pinned) {
-        var cls = 'mg-it mg-it-' + it.kind + (it.g ? ' mg-it-g' : '') + (it.pending ? ' is-pending' : '') + (it.error ? ' is-error' : '') + (bub ? ' mg-bub' : '') + (pinned ? ' has-bub' : '');
+        var cls = 'mg-it mg-it-' + esc(it.kind) + (it.g ? ' mg-it-g' : '') + (it.pending ? ' is-pending' : '') + (it.error ? ' is-error' : '') + (bub ? ' mg-bub' : '') + (pinned ? ' has-bub' : '');
         var html = '<div class="' + cls + '" data-item="' + esc(it.id) + '">';
         if (bub) html += '<button type="button" class="mg-bub-x" data-act="shut" data-id="' + esc(it.id) + '" aria-label="收起这一条">×</button>';
         html += '<div class="mg-it-who">' + esc(bub ? (it.kind === 'note' || it.kind === 'ta' ? nm.companion : nm.user) : who(it, nm)) +
@@ -1867,7 +2000,7 @@
         }
         var nm = names(r), last = r.segs.length - 1, i;
         var html = '<div class="mg-page">';
-        html += '<div class="mg-meta">' + esc(r.name) + ' · #' + r.mes + ' · 共 ' + r.segs.length + ' 段，约 ' + totalChars(r.segs, 0, last) + ' 字' +
+        html += '<div class="mg-meta">' + esc(r.name) + ' · #' + (parseInt(r.mes, 10) || 0) + ' · 共 ' + r.segs.length + ' 段，' + totalChars(r.segs, 0, last) + ' 字' +
             '<button type="button" class="mg-link" data-act="fix-body">正文取得不对？</button></div>';
         html += '<div class="mg-gear">' + gearHtml() + '</div>';
         for (i = 0; i <= r.cursor; i++) html += segHtml(r, i, nm);
@@ -1882,8 +2015,8 @@
             if (trim(r.closing) || r.closing_pending) {
                 html += '<div class="mg-closing' + (r.closing_pending ? ' is-pending' : '') + '">' +
                     '<div class="mg-it-who">' + esc(nm.companion) + (r.closing_g ? ' · 把这一篇捋一遍' : ' · 读后感') + '</div>' +
-                    '<div id="mg_closing_text" class="mg-it-text">' + esc(r.closing) + '</div>' +
-                    (r.closing_pending && !trim(r.closing) ? '<div class="mg-it-wait">正在写…</div>' : '') +
+                    '<div id="mg_closing_text" class="mg-it-text">' + esc(r.closing_pending ? (r.closing_draft || '') : r.closing) + '</div>' +
+                    (r.closing_pending && !trim(r.closing_draft) ? '<div class="mg-it-wait">正在写…</div>' : '') +
                     '</div>';
             }
             if (r.closing_error) html += '<div class="mg-it-err">没写成' + esc(usingLabel()) + '：' + esc(r.closing_error) + '</div>' + switchHtml('data-closing="1"');
@@ -1911,7 +2044,7 @@
             var r = book.readings[i], n = countKinds(r);
             html += '<div class="mg-book' + (r === cur ? ' is-cur' : '') + '">' +
                 '<div class="mg-book-t">' + esc(r.title || '无题') + '</div>' +
-                '<div class="mg-book-d">' + esc(r.name) + ' · #' + r.mes + ' · 读到 ' + (r.cursor + 1) + '/' + r.segs.length + ' 段' +
+                '<div class="mg-book-d">' + esc(r.name) + ' · #' + (parseInt(r.mes, 10) || 0) + ' · 读到 ' + ((parseInt(r.cursor, 10) || 0) + 1) + '/' + r.segs.length + ' 段' +
                 ' · 你划 ' + n.hl + ' · ' + esc(taLabel()) + ' 划 ' + n.ta + ' · 批注 ' + n.note + ' · 对话 ' + n.talk + (trim(r.closing) ? ' · 有读后感' : '') + '</div>' +
                 '<div class="mg-book-bar"><div class="mg-book-fill" style="width:' + Math.round((r.cursor + 1) / r.segs.length * 100) + '%"></div></div>' +
                 '<div class="mg-row">' +
@@ -2102,7 +2235,7 @@
             '可以写 {{user}}（你）、{{char}}（写这篇回复的角色）、{{companion}}（陪读人的名字）。「后面还没翻开」这类规矩由页边自己加，不用写。');
         html += '<div class="mg-row"><button type="button" class="mg-link" data-act="persona-reset">恢复这一档的默认人设</button></div></div>';
 
-        html += '<div class="mg-sec"><div class="mg-sec-t">连接</div>';
+        html += '<div class="mg-sec" id="mg_sec_api"><div class="mg-sec-t">连接</div>';
         html += '<div class="mg-sec-d">陪读人用自己的连接，不走你和角色聊天的那条线。</div>';
         html += '<label class="mg-check"><input type="checkbox" data-set="api.use_tavern"' + (a.use_tavern ? ' checked' : '') + '><span>用酒馆当前连接（不流式，省得另填）</span></label>';
         html += '<div class="mg-api' + (a.use_tavern ? ' is-off' : '') + '">';
@@ -2132,6 +2265,11 @@
             '<option value="top"' + (s.inplace_pos !== 'bottom' ? ' selected' : '') + '>这一楼正文的上面（读之前就能点）</option>' +
             '<option value="bottom"' + (s.inplace_pos === 'bottom' ? ' selected' : '') + '>这一楼正文的下面（读完再点）</option></select>',
             '放上面时，「这一场」小结和回复建议仍然排在正文下面，免得还没读就看到；读完以后用的「全部展开」「撤掉划线」也在下面。');
+        html += field('每一篇回复的正文字数', '<select data-set="count_pos">' +
+            '<option value="end"' + (s.count_pos !== 'start' && s.count_pos !== 'off' ? ' selected' : '') + '>标在正文结尾</option>' +
+            '<option value="start"' + (s.count_pos === 'start' ? ' selected' : '') + '>标在正文开头</option>' +
+            '<option value="off"' + (s.count_pos === 'off' ? ' selected' : '') + '>不标</option></select>',
+            '数的是照「正文怎么取」洗出来的正文：思考块、状态栏、摘要都不算。汉字和标点一个算一个，连着的英文、数字算一个词，空格不算。');
         html += '<div class="mg-pair">' +
             field('每段最多划几处', '<input type="number" inputmode="numeric" data-set="marks_max" value="' + esc(s.marks_max) + '" min="1" max="6">') +
             field('一口气读完时最多划几处', '<input type="number" inputmode="numeric" data-set="marks_whole" value="' + esc(s.marks_whole) + '" min="1" max="30">') +
@@ -2696,7 +2834,7 @@
             if (path === 'font_size') applyLook();
             if (path === 'show_button') syncMesButtons();
             if (path === 'api.use_tavern') render();
-            if (path === 'inplace_chip' || path === 'inplace_fold' || path === 'inplace_pos' || path === 'companion') paintSoon(0);
+            if (/^(inplace_chip|inplace_fold|inplace_pos|count_pos|companion|body_tag|drop_tags|drop_code|summary_tags)$/.test(path)) paintSoon(0);
             if (path === 'api.url' || path === 'api.key' || path === 'api.model') refreshPresetBar();
             if (path === 'body_tag' || path === 'drop_tags' || path === 'drop_code' || path === 'summary_tags') renderPeek();
             if (/^(lore_|recap_|summary_|prior_|read_)/.test(path)) {
@@ -2741,13 +2879,17 @@
     }
     var INP_SKIP = 'script,style,iframe,pre,code,details,summary,textarea,button,select,.mg-in-bub,.mg-in-bar';
 
-    function keyOfMsg(msg) {
+    /* 一楼的正文洗一次就记住（对楼用的指纹、正文字数）：原文和「正文怎么取」都没变，就不再洗 */
+    function infoOfMsg(msg) {
         var raw = rawOf(msg), conf = inp.conf || confSig(), hit = inp.keys && inp.keys.get(msg);
-        if (hit && hit.raw === raw && hit.conf === conf) return hit.key;
-        var text = bodyOf(msg), key = text ? textKey(text) : '';
-        if (inp.keys) inp.keys.set(msg, { raw: raw, conf: conf, key: key });
-        return key;
+        if (hit && hit.raw === raw && hit.conf === conf) return hit;
+        var text = bodyOf(msg, inp.s);   // 设置在这一轮开头取过了（见 paintAll），不一楼取一回
+        hit = { raw: raw, conf: conf, key: text ? textKey(text) : '', n: countText(text) };
+        if (inp.keys) inp.keys.set(msg, hit);
+        return hit;
     }
+    function keyOfMsg(msg) { return infoOfMsg(msg).key; }
+    function countOfMsg(msg) { return infoOfMsg(msg).n; }
     function confSig() { var s = settings(); return s.body_tag + '|' + s.drop_tags + '|' + s.drop_code + '|' + s.summary_tags; }
 
     function readingOfMsg(msg) {
@@ -2777,7 +2919,28 @@
 
     /* 「共读这篇」：整篇一口气读完，只发一次。读过一半的，接着读剩下的；读完过的，直接把批注摆出来，不再发。 */
     /* mode：'pal' 陪伴 / 'gloss' 讲解；不传 = 设置里现在用着的那一档。两档各读各的，可以都读。 */
+    /* 陪读人的线接好了没有：用酒馆当前连接，或者地址和模型名都填了 */
+    function apiReady() {
+        var a = settings().api || {};
+        return !!a.use_tavern || !!(trim(a.url) && trim(a.model));
+    }
+
+    /* 带去「设置 · 连接」 */
+    function openApiConf() {
+        tab = 'conf'; pendingSel = null;
+        showPanel();
+        render();
+        var body = document.getElementById('mg_body'), sec = document.getElementById('mg_sec_api');
+        if (body && sec) body.scrollTop = sec.offsetTop - 8;
+    }
+
     function inplaceStart(mesId, mode) {
+        /* 头一回用，还没给陪读人接线：不造一条「没读成」挂在楼上，直接带去填 */
+        if (!apiReady()) {
+            openApiConf();
+            toast('先给陪读人接一条线：填地址、密钥、模型，或者勾「用酒馆当前连接」。填好回来再点。', 'info');
+            return;
+        }
         var got = ensureReading(mesId);
         if (!got) return;
         var r = got.r, last = r.segs.length - 1;
@@ -2824,11 +2987,13 @@
 
     /* 页面上的字连成一串（去空白、去记号），记下每个字在哪个文字节点的第几位 */
     function flatOf(root) {
-        var flat = '', map = [];
+        var flat = '', map = [], lastPar = null, lastSkip = false;
         var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
         while (w.nextNode()) {
             var n = w.currentNode, par = n.parentElement;
-            if (!par || par.closest(INP_SKIP)) continue;
+            if (!par) continue;
+            if (par !== lastPar) { lastPar = par; lastSkip = !!par.closest(INP_SKIP); }   // 挨着的字多半在同一个元素里，问一次就够
+            if (lastSkip) continue;
             var t = n.nodeValue;
             for (var i = 0; i < t.length; i++) {
                 var ch = looseChar(t.charAt(i));
@@ -3112,11 +3277,13 @@
         }
         var r = env.byKey ? (env.byKey[keyOfMsg(msg)] || null) : null, on = !!r;
         var want = on || (env.chip && id === env.latest && !env.gen);
-        if (!on && !want && !st) return;   // 绝大多数楼：没共读过，也不是最新一楼——看都不用看
+        /* 正文字数：每一篇回复都标。主模型正在写的那一篇不数——等它写完，不跟着每个字重数。 */
+        var cnt = env.cnt && !(env.gen && id === env.latest) ? countOfMsg(msg) : 0;
+        if (!on && !want && !cnt && !st) return;   // 没共读过、不是最新一楼、也不标字数：看都不用看
 
         var textEl = mesEl.querySelector('.mes_text');
         if (!textEl) return;
-        if (!st || st.text !== textEl) st = mesEl.__mg = { text: textEl, sig: '', n: 0, tail: [], log: [], off: false, bar: null, head: null };
+        if (!st || st.text !== textEl) st = mesEl.__mg = { text: textEl, sig: '', n: 0, tail: [], log: [], off: false, bar: null, head: null, live: false };
         if (st.bar && st.bar.parentNode !== textEl.parentNode) st.bar = null;
         if (st.head && st.head.parentNode !== textEl.parentNode) st.head = null;
         if (textEl.querySelector('textarea')) {   // 正在编辑这一楼：让开
@@ -3156,21 +3323,30 @@
             }
         }
 
-        /* 楼下面那一小条：「共读这篇」／进度／收起 */
-        if (!want) {
+        /* 正文上面、下面各一条：那一排按钮／进度、排在楼下面的批注、正文字数 */
+        st.live = want;   // 这一楼上有没有共读的东西（只标了字数的不算，见 watchChat）
+        if (!want && !cnt) {
             dropBar(st);
             if (!st.n) mesEl.__mg = null;   // 这一楼上已经没有我们的东西了
             return;
         }
-        var pins = st.pins || 0, opened = st.opened || 0;
-        if (env.top) {
-            /* 那一排在正文上面：读之前就能点。排在楼下面的批注（「这一场」、回复建议）和读完以后用的几颗留在正文下面。 */
-            putBar(st, 'head', textEl, rowHtml(r, on, nm, st.off, env.fold, pins, opened, true));
-            putBar(st, 'bar', textEl, tailHtml(on, st.tail, nm) + footRowHtml(r, on, pins, opened));
-        } else {
-            putBar(st, 'head', textEl, '');
-            putBar(st, 'bar', textEl, barHtml(r, on, st.tail, nm, st.off, env.fold, pins, opened));
+        var head = '', foot = '';
+        if (want) {
+            var pins = st.pins || 0, opened = st.opened || 0;
+            if (env.top) {
+                /* 那一排在正文上面：读之前就能点。排在楼下面的批注（「这一场」、回复建议）和读完以后用的几颗留在正文下面。 */
+                head = rowHtml(r, on, nm, st.off, env.fold, pins, opened, true);
+                foot = tailHtml(on, st.tail, nm) + footRowHtml(r, on, pins, opened);
+            } else {
+                foot = barHtml(r, on, st.tail, nm, st.off, env.fold, pins, opened);
+            }
         }
+        if (cnt) {
+            var cntHtml = '<div class="mg-in-cnt">正文 ' + cnt + ' 字</div>';
+            if (env.cnt === 'start') head = cntHtml + head; else foot += cntHtml;
+        }
+        putBar(st, 'head', textEl, head);
+        putBar(st, 'bar', textEl, foot);
     }
 
     /* 过一遍。返回这一遍真的动了几处页面（0 = 白跑）。
@@ -3184,6 +3360,7 @@
         var chat = c.chat || [];
         var env = {
             chip: !!s.inplace_chip, fold: !!s.inplace_fold, top: s.inplace_pos !== 'bottom', gen: isGenerating(), latest: -1, byKey: null,
+            cnt: s.count_pos === 'off' ? '' : s.count_pos === 'start' ? 'start' : 'end',
             user: trim(c.name1) || '你', char: trim(c.name2) || '角色', companion: trim(s.companion) || '陪读人'
         };
         for (var j = chat.length - 1; j >= 0; j--) {
@@ -3200,6 +3377,7 @@
         if (inp.mo) inp.mo.disconnect();
         try {
             inp.conf = s.body_tag + '|' + s.drop_tags + '|' + s.drop_code + '|' + s.summary_tags;
+            inp.s = s;
             var nodes = all ? chatEl.querySelectorAll('.mes[mesid]') : dirty;
             for (var i = 0; i < nodes.length; i++) {
                 if (!all && !nodes[i].isConnected) continue;
@@ -3208,6 +3386,7 @@
             }
         } finally {
             inp.conf = null;
+            inp.s = null;
             inp.pop = null;
             watchChat();
         }
@@ -3227,7 +3406,7 @@
                     var m = el && el.closest ? el.closest('.mes') : null;
                     if (!m) inp.all = true;                       // 动的是楼与楼之间：有楼进出，整页过一遍
                     else {
-                        if (m.__mg) ours = true;
+                        if (m.__mg && m.__mg.live) ours = true;   // 只标了字数的楼不算：别的扩展在那儿动，我们慢慢看就行
                         if (inp.dirty.indexOf(m) < 0) { inp.dirty.push(m); if (inp.dirty.length > 12) inp.all = true; }
                     }
                 }
@@ -3248,7 +3427,8 @@
     function onChatClick(ev) {
         var t = ev.target;
         if (!t || !t.closest) return;
-        var act = t.closest('[data-mgact]'), mark = act ? null : t.closest('.mg-in-mark'), bub = t.closest('.mg-in-bub'), bar = t.closest('.mg-in-bar');
+        /* 只认我们自己摆的那几条里的按钮。正文里的 data-* 酒馆不洗，角色卡写一个 data-mgact 进来就能冒充。 */
+        var act = t.closest('.mg-in-bar [data-mgact], .mg-in-bub [data-mgact]'), mark = act ? null : t.closest('.mg-in-mark'), bub = t.closest('.mg-in-bub'), bar = t.closest('.mg-in-bar');
         if (!act && !mark && !bub && !bar) return;
         var mesEl = t.closest('.mes');
         if (!mesEl || !mesEl.closest('#chat')) return;
@@ -3353,9 +3533,11 @@
         var $tpl = $('#message_template .mes_buttons .extraMesButtons');
         if (on) {
             if ($tpl.length && !$tpl.find('.mg-mes-btn2').length) { $tpl.find('.mg-mes-btn').remove(); $tpl.prepend(MES_BTN); }
-            $('#chat .mes .extraMesButtons').each(function () {
-                if (!$(this).find('.mg-mes-btn2').length) { $(this).find('.mg-mes-btn').remove(); $(this).prepend(MES_BTN); }
-            });
+            /* 模板里放好以后，新来的楼自带这颗；这里只补漏。每来一楼就要过一遍，所以用浏览器自己的查找，不绕 jQuery。 */
+            var bars = document.querySelectorAll('#chat .mes .extraMesButtons');
+            for (var i = 0; i < bars.length; i++) {
+                if (!bars[i].querySelector('.mg-mes-btn2')) { $(bars[i]).find('.mg-mes-btn').remove(); $(bars[i]).prepend(MES_BTN); }
+            }
         } else {
             $('.mg-mes-btn, .mg-mes-btn2').remove();
         }
@@ -3448,7 +3630,10 @@
         });
         $(document).on('click', '.mg-mes-btn2', function () {
             var id = parseInt($(this).closest('.mes').attr('mesid'), 10);
-            if (!isNaN(id)) inplaceStart(id);
+            if (isNaN(id)) return;
+            /* 自己说的话、藏起来的楼：原文那一层不在这种楼上划线，在那儿读等于白发一次。进面板里读。 */
+            var msg = (ctx().chat || [])[id];
+            if (msg && (msg.is_user || msg.is_system)) openMessage(id); else inplaceStart(id);
         });
         bindInplace();
         makeSettingsEntry();
@@ -3467,6 +3652,7 @@
             inOpen: inOpen, hasBubble: hasBubble, looseOf: looseOf, findLoose: findLoose, hintOf: hintOf, beforeOf: beforeOf, anchorOf: anchorOf, bubblesOf: bubblesOf, filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
             summaryTagNames: summaryTagNames, summaryOf: summaryOf, buildRecap: buildRecap, pickLoreEntries: pickLoreEntries, buildLore: buildLore,
             locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
+            countText: countText, totalChars: totalChars,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,
             clipTail: clipTail, fillMacros: fillMacros, buildRequest: buildRequest, tidyReply: tidyReply,
             markSegment: markSegment, rangesOf: rangesOf, exportMarkdown: exportMarkdown, countKinds: countKinds,

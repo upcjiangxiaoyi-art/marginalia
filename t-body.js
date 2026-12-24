@@ -71,5 +71,38 @@ eq(m.textKey('同一篇'), m.textKey('同一篇'), '同一篇正文指纹相同'
 ok(m.textKey('同一篇') !== m.textKey('同一篇。'), '改一个字指纹就变');
 eq(m.titleOf('这是第一行，很长很长很长很长很长很长很长很长很长很长\n第二行'), '这是第一行，很长很长很长很长很长很长很长很长…', '标题取第一行，过长截断');
 
+// ---- 洗正文：怪东西不许把页面卡住 ----
+function timed(fn) { var t0 = Date.now(); fn(); return Date.now() - t0; }
+function rpt(s, n) { return new Array(n + 1).join(s); }
+ok(timed(function () { m.cleanBody(rpt('**x ', 25000)); }) < 1500, '十万字的半边加粗记号：洗得动');
+ok(timed(function () { m.cleanBody(rpt('<details>', 11000)); }) < 1500, '一万多个没有结尾的 <details>：洗得动');
+ok(timed(function () { m.cleanBody(rpt('<details>x', 9000) + '</details>' + rpt('<details>', 9000)); }) < 1500, '只有一个结尾、前后各几千个开头：洗得动');
+ok(timed(function () { m.cleanBody(rpt('<!-- ', 20000)); }) < 1500, '两万个没有结尾的注释开头：洗得动');
+ok(timed(function () { m.cleanBody(rpt('<content>', 11000), { body_tag: 'content' }); }) < 1500, '一万多个没有结尾的正文标签：洗得动');
+ok(timed(function () { m.cleanBody(rpt('她推开门。**雨**还在下。\n\n', 8000)); }) < 1500, '十万字的正常正文：洗得动');
+eq(m.cleanBody('<details>甲</details>乙<details>丙'), '乙丙', '成对的照剔；后面没有结尾的那个开头，标签拿掉、字留着（和以前一样）');
+eq(m.cleanBody('甲<!-- 注释 -->乙<!-- 没写完'), '甲乙<!-- 没写完', '成对的注释照剔，没写完的原样留着（和以前一样）');
+eq(m.cleanBody('<DETAILS open>甲</Details >乙'), '乙', '大小写、带属性、结尾里有空格的也认');
+eq(m.cleanBody('<content>一</content>中间<content>二</content>尾巴<content>三', { body_tag: 'content' }), '一\n\n二', '正文标签：成对的都取，最后那个没结尾的不算（和以前一样）');
+eq(m.cleanBody('前面<content>只有开头', { body_tag: 'content' }), '只有开头', '正文标签只有开头（回复被截断）：取开头之后的（和以前一样）');
+eq(m.cleanBody('**' + rpt('长', 700) + '**'), '**' + rpt('长', 700) + '**', '一口气加粗七百字的不拆记号（数字数时记号本来就不算）');
+eq(m.cleanBody('**' + rpt('短', 500) + '** 后面'), rpt('短', 500) + ' 后面', '五百字以内的加粗照常去掉记号');
+
+// ---- 正文字数 ----
+eq(m.countText('她推开门。'), 5, '汉字和标点一个算一个');
+eq(m.countText('她推开门。\n\n　　雨还在下。 '), 10, '空格、全角空格、换行不算');
+eq(m.countText('Seraphina 说：OK。'), 5, '连着的英文算一个词');
+eq(m.countText("Don't look back, well-known 3.5 times."), 8, '撇号、连字符、小数点连着的还是一个词；词后面的标点另算');
+eq(m.countText('2026 年 12 月'), 4, '一串数字算一个');
+eq(m.countText('*她* 笑了 `x` ~~'), 4, '漏网的 Markdown 记号不算');
+eq(m.countText('好😀𠮷'), 3, '表情和生僻字各算一个，不算两个');
+eq(m.countText(''), 0, '空的是 0');
+eq(m.countText(null), 0, '没有也是 0');
+eq(m.countText('café déjà'), 2, '带音标的字母也算词');
+eq(m.countText(m.cleanBody('<think>想了一千字</think><content>**她**推开门。<br>雨还在下。</content>\n<details>状态栏</details>', { body_tag: 'content' })), 10, '只数洗出来的正文：思考块、状态栏、标签、加粗记号都不算');
+eq(m.totalChars(['她推开门。', '雨 还在下。', 'OK'], 0, 1), 10, '几段加起来');
+eq(m.totalChars(['她推开门。', '雨 还在下。', 'OK'], 1, 9), 6, '从第几段数到底，越界不出错');
+eq(m.totalChars(m.splitSegments('第一段，有十个字的。\n\n第二段 with words。', 400), 0, 9), m.countText('第一段，有十个字的。\n\n第二段 with words。'), '切段以后再数，和整篇数出来一样');
+
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
 process.exit(fails ? 1 : 0);

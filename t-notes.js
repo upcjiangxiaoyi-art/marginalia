@@ -82,6 +82,43 @@ eq([book.readings[0].items[0].pending, book.readings[0].items[1].seg], [undefine
 eq([book.readings[0].closing, book.readings[0].closing_pending], ['', undefined], '体检：读后感的占位清掉');
 eq(m.sanitizeBook(null), { v: 1, readings: [] }, '体检：没有账本就给一本空的');
 
+// ---- 账本体检：聊天文件是别人给的，里面夹了东西 ----
+var EVIL = '<img src=x onerror=alert(1)>';
+var bad = m.sanitizeBook({
+  v: 1, __checked: true, readings: [
+    { key: 'k', mes: EVIL, swipe: EVIL, cursor: EVIL, name: 5, title: null, segs: ['一', 7, null], created: EVIL + EVIL + EVIL, inplace: true, items: [
+      { id: 'a', seg: 0, kind: 'note', text: '好', quote: '一', s: EVIL, e: '1', from: '0', to: EVIL, max: '3', batch: 9, shut: EVIL, g: 'yes' },
+      { id: 'b', seg: 0, kind: 'x"><img src=x onerror=alert(1)>', text: '冒充的种类' },
+      { id: 'c', seg: 0, kind: 'constructor', text: '原型上的名字' },
+      { id: 'd', seg: 0, kind: ['note'], text: '种类不是字' },
+      { id: { toString: function () { return EVIL; } }, seg: 0, kind: 'mine', text: 7 },
+      { seg: 0, kind: 'hl', quote: '一', s: 0, e: 0 },
+      { id: 'e', seg: 0, kind: 'note', text: '' },
+      { id: 'f', seg: 0, kind: 'note', text: '', sum: 1, tip: '只有建议' }
+    ], closing: 42, closing_draft: '草稿', closing_error: EVIL }
+  ]
+});
+var br = bad.readings[0];
+eq(Object.prototype.hasOwnProperty.call(bad, '__checked'), false, '体检：文件里自带的「体检过了」不作数，照查，并且拿掉');
+eq([br.mes, br.swipe, br.cursor, br.name, br.title, br.closing], [0, 0, 0, '5', '', ''], '体检：楼层号、进度变成数，名字、标题、读后感变成字');
+eq(br.segs, ['一', '7', ''], '体检：正文各段都是字（段数不变，条目的段号才对得上）');
+ok(br.created.length <= 40, '体检：日期那种短字段有上限');
+eq(br.items.map(function (it) { return it.kind; }), ['note', 'mine', 'hl', 'note'], '体检：不认识的种类（含冒充的、原型上的、不是字的）整条丢掉；空壳批注丢掉；只有建议的小结留下');
+eq([br.items[0].s, br.items[0].e, br.items[0].from, br.items[0].to, br.items[0].max, br.items[0].batch, br.items[0].shut, br.items[0].g], [undefined, 1, 0, undefined, 3, '9', 1, 1], '体检：位置是数（不是数的拿掉），批次是字，开关是 0/1');
+ok(typeof br.items[1].id === 'string' && br.items[1].id.length <= 80 && br.items[1].text === '7', '体检：条目的编号和话都是字');
+ok(typeof br.items[2].id === 'string' && br.items[2].id.length > 0, '体检：没编号的补一个');
+eq([br.closing_draft, br.closing_error], [undefined, undefined], '体检：草稿和报错不留');
+
+var lean = m.sanitizeBook({ v: 1, readings: [
+  { key: 'a', segs: ['一'], cursor: 0, items: [], closing: '' },
+  { key: 'b', segs: ['一', '二'], cursor: 1, items: [], closing: '', inplace: true },
+  { key: 'c', segs: ['一', '二'], cursor: 1, items: [], closing: '' },
+  { key: 'd', segs: ['一'], cursor: 0, items: [], closing: '读后感在' },
+  { key: 'e', segs: ['一'], cursor: 0, items: [{ id: '1', seg: 0, kind: 'hl', quote: '一', s: 0, e: 0 }], closing: '' },
+  { key: 'f', segs: ['一'], cursor: 0, inplace: true, items: [{ id: '1', seg: 0, kind: 'note', text: '', error: '401' }] }
+] });
+eq(lean.readings.map(function (r) { return r.key; }), ['c', 'd', 'e'], '体检：摊开过但什么都没留下的篇目不占地方（翻过页的、有读后感的、有划线的留着）');
+
 // ---- 设置补缺 ----
 var s = m.fillDefaults({ companion: '哥哥', api: { url: 'https://a' }, auto_note: false }, m.defaultSettings());
 eq([s.companion, s.api.url, s.auto_note], ['哥哥', 'https://a', false], '补缺：已经填的不动（false 也不动）');

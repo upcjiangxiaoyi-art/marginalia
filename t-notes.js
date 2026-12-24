@@ -43,7 +43,12 @@ var r = {
 };
 eq(m.rangesOf(r, 1), [{ s: 1, e: 6, id: 'h1' }, { s: 2, e: 3, id: 'm1' }], '带引文的问话也算一条划线');
 eq(m.rangesOf(r, 0), [], '没划线的段没有范围');
-eq(m.countKinds(r), { hl: 2, note: 2, talk: 2 }, '书架上的计数：划线 2、批注 2、对话 2，占位不算');
+eq(m.countKinds(r), { hl: 2, ta: 0, note: 2, talk: 2 }, '书架上的计数：你划 2、批注 2、对话 2，占位不算');
+r.items.push({ id: 'n9', seg: 1, kind: 'note', text: '稳', quote: '递过来', s: 3, e: 6, batch: 'b1' });
+eq(m.countKinds(r), { hl: 2, ta: 1, note: 2, talk: 2 }, '陪读人划的线单独数');
+eq(m.rangesOf(r, 1)[2], { s: 3, e: 6, id: 'n9', cls: 'mg-mark-ta' }, '陪读人划的线带着自己的样式名');
+eq(m.markSegment('他把伞递过来。', [{ s: 3, e: 6, id: 'n9', cls: 'mg-mark-ta' }]), '<div class="mg-p" data-off="0">他把伞<mark class="mg-mark mg-mark-ta" data-id="n9">递过来</mark>。</div>', '陪读人划的线画成朱笔那一种');
+r.items.pop();
 
 // ---- 导出 ----
 var md = m.exportMarkdown([r], { user: '阿江', companion: '哥哥' });
@@ -62,6 +67,8 @@ var book = m.sanitizeBook({
       { id: '2', seg: 0, kind: 'ta', text: '写了半截', pending: true },
       { id: '3', seg: 5, kind: 'mine', text: '段号越界' },
       { id: '4', seg: 1, kind: 'note', text: '', error: '超时' },
+      { id: '5', seg: 1, kind: 'note', text: '「划到一半的草', pending: true, batch: 'b' },
+      { id: '6', seg: 1, kind: 'note', text: '稳', quote: '二', s: 0, e: 1, batch: 'b0' },
       null
     ], closing_pending: true },
     { key: 'b', segs: [] },
@@ -70,7 +77,7 @@ var book = m.sanitizeBook({
 });
 eq(book.readings.length, 1, '体检：没有正文的、不成形的篇目丢掉');
 eq(book.readings[0].cursor, 1, '体检：越界的进度钉回最后一段');
-eq(book.readings[0].items.map(function (it) { return it.id; }), ['2', '3'], '体检：上次没写出字的占位丢掉，写了半截的留下');
+eq(book.readings[0].items.map(function (it) { return it.id; }), ['2', '3', '6'], '体检：没写出字的占位、划到一半的草稿丢掉；回话写了半截的、已经划好的留下');
 eq([book.readings[0].items[0].pending, book.readings[0].items[1].seg], [undefined, 1], '体检：半截的不再算「正在写」，越界的段号钉回');
 eq([book.readings[0].closing, book.readings[0].closing_pending], ['', undefined], '体检：读后感的占位清掉');
 eq(m.sanitizeBook(null), { v: 1, readings: [] }, '体检：没有账本就给一本空的');

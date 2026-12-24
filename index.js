@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.2.0';
+    var VERSION = '0.3.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -82,9 +82,16 @@
      *    规矩不进编辑框——「后面还没翻开」这句被误删，陪读人就会开始编后文。
      * ================================================================ */
 
-    var DEFAULT_PERSONA =
+    /* 0.1–0.2 的默认人设。存着这一段的人没改过人设，升级时换成新的默认。 */
+    var OLD_PERSONAS = [
         '你是 {{user}} 的陪读人，叫「{{companion}}」。你们凑在同一页前，{{user}} 翻一段，你跟着读一段。\n' +
         '你有自己的口味和脾气：会被好句子打动，会留意细节，也会吐槽、会猜后面。' +
+        '说话像熟人之间随口说的，不端着，不写评论文章。'
+    ];
+
+    var DEFAULT_PERSONA =
+        '你是 {{user}} 的陪读人，叫「{{companion}}」。你们凑在同一页前，{{user}} 翻一段，你跟着读一段。\n' +
+        '你是真的爱看这一篇：读到写得好的地方会忍不住划下来，被戳到了就直说，也会吐槽、会猜后面。' +
         '说话像熟人之间随口说的，不端着，不写评论文章。';
 
     var CONTRACT =
@@ -94,10 +101,20 @@
         '3. 只说你自己想说的。不要复述原文，不加标题、编号、署名，不用引号把整段话包起来。';
 
     var DEFAULT_PROMPTS = {
-        note: '请给「刚翻到的这段」写一条页边批注：一两句，不超过 60 个字。可以是一个反应、一处你留意到的细节、一句吐槽，或者一个猜测。只输出批注本身。',
+        note: '把「刚翻到的这段」里你觉得写得好的、戳到你的地方划出来，每处配一句你的话：好在哪、哪里戳到你，或者就是一声喊。像追更的人边看边划。',
         ask: '回 {{user}} 的话。三五句以内，像两个人凑在一页书前小声说话。只输出你要说的话。',
         closing: '这一篇你们读到这里先合上。给 {{user}} 写一段读后感：三到六句，说说这一篇留给你的东西；可以提你们一路上划过的句子、说过的话。只输出读后感本身。'
     };
+
+    /* 划线的交货格式。解析器靠它认哪句是原文、哪句是评语，所以由代码追加，不进编辑框。 */
+    function noteFormat(max) {
+        max = clamp(parseInt(max, 10) || 3, 1, 6);
+        return '【怎么交】每处占一行：先用「」把原文里那一小句照抄下来，紧跟着写你的话。例如：\n' +
+            '「照抄原文的一小句」你想说的话\n' +
+            '引的那句必须出自「刚翻到的这段」，一字不差，不超过 30 个字，不要用省略号缩写。' +
+            (max > 1 ? '挑 1 到 ' + max + ' 处，宁少勿滥。' : '只挑 1 处。') +
+            '实在没有想划的，就只写一句不带「」的感想。除此之外什么都不要写。';
+    }
 
     function fillMacros(tpl, names) {
         names = names || {};
@@ -121,6 +138,7 @@
             api: { use_tavern: false, url: '', key: '', model: '', max_tokens: 1000, temperature: 0.9, timeout_s: 120 },
             seg_size: 400,
             auto_note: true,
+            marks_max: 3,
             prior_floors: 2,
             read_budget: 6000,
             body_tag: '',
@@ -148,7 +166,9 @@
         var c = ctx();
         var root = c.extensionSettings || (c.extensionSettings = {});
         if (!isObject(root[EXT])) root[EXT] = {};
-        return fillDefaults(root[EXT], defaultSettings());
+        var s = fillDefaults(root[EXT], defaultSettings());
+        if (OLD_PERSONAS.indexOf(s.persona) >= 0) s.persona = DEFAULT_PERSONA;
+        return s;
     }
 
     function saveSettings() {
@@ -185,7 +205,7 @@
                 /* 上次没写完就关了页面的：有半截留半截，一个字没有的丢掉 */
                 if (it.pending || it.error) {
                     delete it.pending; delete it.error;
-                    if (!trim(it.text) && (it.kind === 'note' || it.kind === 'ta')) continue;
+                    if (it.kind === 'note' || (!trim(it.text) && it.kind === 'ta')) continue;
                 }
                 it.seg = clamp(parseInt(it.seg, 10) || 0, 0, r.segs.length - 1);
                 items.push(it);
@@ -400,7 +420,10 @@
     }
 
     function threadLine(it, names) {
-        if (it.kind === 'note') return names.companion + '（页边批注）：' + it.text;
+        if (it.kind === 'note') {
+            if (it.quote) return names.companion + ' 划下「' + clip(it.quote, 80) + '」' + (trim(it.text) ? '：' + it.text : '');
+            return names.companion + '（页边批注）：' + it.text;
+        }
         if (it.kind === 'ta') return names.companion + '：' + it.text;
         if (it.kind === 'mine') return names.user + '（页边批注' + (it.quote ? '，指着「' + clip(it.quote, 80) + '」' : '') + '）：' + it.text;
         if (it.kind === 'hl') return names.user + ' 划下：「' + clip(it.quote, 120) + '」';
@@ -412,7 +435,7 @@
         return '';
     }
 
-    function settled(it) { return !it.pending && !it.error && (it.kind === 'hl' || trim(it.text) || it.quote); }
+    function settled(it) { return !it.pending && !it.error && !!(it.kind === 'hl' || trim(it.text) || it.quote); }
 
     /* kind：note（翻页批注）| ask（回话）| closing（读后感）
      * o：{ settings, names, seg, from, me, skip, prior[], memory[] } */
@@ -445,9 +468,9 @@
             u.push('【刚翻到的这段】\n' + r.segs.slice(from, seg + 1).join('\n\n'));
             var mineNotes = [];
             for (i = 0; i < items.length; i++) {
-                if (items[i].kind === 'note' && items[i].seg < from && settled(items[i]) && items[i].id !== o.skip) mineNotes.push('· ' + clip(items[i].text, 80));
+                if (items[i].kind === 'note' && items[i].seg < from && settled(items[i]) && items[i].id !== o.skip) mineNotes.push('· ' + (items[i].quote ? '「' + clip(items[i].quote, 30) + '」' : '') + clip(items[i].text, 80));
             }
-            if (mineNotes.length) u.push('【你前面写过的批注，别重复】\n' + mineNotes.slice(-5).join('\n'));
+            if (mineNotes.length) u.push('【你前面划过的、说过的，别重复】\n' + mineNotes.slice(-6).join('\n'));
         } else {
             u.push('【已经读过的】\n' + clipTail(r.segs.slice(0, cursor + 1).join('\n\n'), kind === 'closing' ? budget * 2 : budget));
         }
@@ -476,6 +499,7 @@
         }
 
         u.push(fillMacros(promptFor(kind, s), names));
+        if (kind === 'note') u.push(noteFormat(s.marks_max));
         return { system: sys.join('\n\n'), user: u.join('\n\n') };
     }
 
@@ -496,12 +520,94 @@
      * 6. 划线上色、导出（纯函数）
      * ================================================================ */
 
+    /* 在一段正文里找陪读人引的那句。模型抄原文常有小出入，所以一层一层放宽：
+     * 原样 → 去掉首尾标点 → 不计空白 → 中间用了省略号的，按头尾两截找。找不到返回 null。 */
+    function locateQuote(text, q) {
+        text = String(text == null ? '' : text);
+        q = trim(q);
+        if (!q) return null;
+        var at = text.indexOf(q);
+        if (at >= 0) return { s: at, e: at + q.length };
+
+        var bare = q.replace(/^[\s"'“”‘’「」『』…\.。，、！？!?,]+|[\s"'“”‘’「」『』…\.。，、！？!?,]+$/g, '');
+        if (bare.length >= 2 && bare !== q) {
+            at = text.indexOf(bare);
+            if (at >= 0) return { s: at, e: at + bare.length };
+        }
+
+        var map = [], flat = '', i;
+        for (i = 0; i < text.length; i++) {
+            if (!/\s/.test(text.charAt(i))) { flat += text.charAt(i); map.push(i); }
+        }
+        var flatQ = (bare || q).replace(/\s+/g, '');
+        if (flatQ.length >= 2) {
+            at = flat.indexOf(flatQ);
+            if (at >= 0) return { s: map[at], e: map[at + flatQ.length - 1] + 1 };
+        }
+
+        var parts = (bare || q).split(/…+|\.{3,}/);
+        if (parts.length >= 2) {
+            var head = trim(parts[0]), tail = trim(parts[parts.length - 1]);
+            if (head.length >= 4) {
+                var hs = text.indexOf(head);
+                if (hs >= 0) {
+                    var he = hs + head.length;
+                    if (tail.length >= 2) {
+                        var ts = text.indexOf(tail, he);
+                        if (ts >= 0 && ts - he <= 120) return { s: hs, e: ts + tail.length };
+                    }
+                    return { s: hs, e: he };
+                }
+            }
+        }
+        return null;
+    }
+
+    var QUOTE_PAIRS = { '「': '」', '“': '”', '"': '"', '『': '』' };
+
+    /* 把陪读人交上来的几行拆成划线。每行「原句」+ 评语；原句得在 from..to 这几段里找得到才算划线。
+     * 返回 { marks:[{seg,s,e,quote,text}], plain }。一条划线都没拆出来时，plain 是整段话（当普通批注用）。 */
+    function parseMarks(raw, segs, from, to, max) {
+        max = clamp(parseInt(max, 10) || 3, 1, 6);
+        var lines = String(raw == null ? '' : raw).split(/\n+/), marks = [], plain = [];
+        for (var li = 0; li < lines.length; li++) {
+            var line = trim(lines[li]).replace(/^(?:[-*·•]|\d+[.、)）])\s*/, '');
+            if (!line) continue;
+            var close = QUOTE_PAIRS[line.charAt(0)], hit = null;
+            if (close) {
+                /* 原句里自己可能带引号，评语里也可能带——从左到右试每一个收尾引号，第一个在正文里找得到的算数 */
+                for (var c = line.indexOf(close, 1); c > 0 && !hit; c = line.indexOf(close, c + 1)) {
+                    var q = line.slice(1, c);
+                    for (var seg = from; seg <= to && seg < segs.length && !hit; seg++) {
+                        var pos = locateQuote(segs[seg], q);
+                        if (pos) hit = { seg: seg, s: pos.s, e: pos.e, rest: line.slice(c + 1) };
+                    }
+                }
+            }
+            if (!hit) { plain.push(line); continue; }
+            var clash = false;
+            for (var k = 0; k < marks.length; k++) {
+                if (marks[k].seg === hit.seg && hit.s < marks[k].e && marks[k].s < hit.e) clash = true;
+            }
+            if (clash || marks.length >= max) continue;   // 和前一条划到同一处，或者超了条数：不要
+            marks.push({
+                seg: hit.seg, s: hit.s, e: hit.e, quote: segs[hit.seg].slice(hit.s, hit.e),
+                text: trim(hit.rest.replace(/^[\s:：—–\-|｜→,，]+/, ''))
+            });
+        }
+        marks.sort(function (a, b) { return a.seg - b.seg || a.s - b.s; });
+        return { marks: marks, plain: marks.length ? '' : plain.join('\n') };
+    }
+
     function rangesOf(r, seg) {
         var out = [];
         for (var i = 0; i < r.items.length; i++) {
             var it = r.items[i];
             if (it.seg !== seg || typeof it.s !== 'number' || typeof it.e !== 'number') continue;
-            if (it.e > it.s) out.push({ s: it.s, e: it.e, id: it.id });
+            if (it.e <= it.s) continue;
+            var o = { s: it.s, e: it.e, id: it.id };
+            if (it.kind === 'note') o.cls = 'mg-mark-ta';   // 陪读人划的：朱笔下划线，和你的荧光笔分开
+            out.push(o);
         }
         return out;
     }
@@ -516,7 +622,7 @@
             var s = clamp(list[i].s, 0, text.length), e = clamp(list[i].e, 0, text.length);
             if (e <= pos) continue;          // 完全落在上一条划线里
             if (s < pos) s = pos;            // 交叠的部分归前一条
-            flat.push({ s: s, e: e, id: list[i].id });
+            flat.push({ s: s, e: e, id: list[i].id, cls: list[i].cls });
             pos = e;
         }
         var paras = text.split('\n'), off = 0, html = '';
@@ -526,7 +632,7 @@
                 if (flat[i].e <= off || flat[i].s >= end) continue;
                 var a = Math.max(flat[i].s, off), b = Math.min(flat[i].e, end);
                 if (b <= a) continue;
-                inner += esc(text.slice(at, a)) + '<mark class="mg-mark" data-id="' + esc(flat[i].id) + '">' + esc(text.slice(a, b)) + '</mark>';
+                inner += esc(text.slice(at, a)) + '<mark class="mg-mark' + (flat[i].cls ? ' ' + esc(flat[i].cls) : '') + '" data-id="' + esc(flat[i].id) + '">' + esc(text.slice(a, b)) + '</mark>';
                 at = b;
             }
             inner += esc(text.slice(at, end));
@@ -574,13 +680,17 @@
     }
 
     function countKinds(r) {
-        var n = { hl: 0, note: 0, talk: 0 };
+        var n = { hl: 0, ta: 0, note: 0, talk: 0 };   // 你划的线 / 陪读人划的线 / 不带划线的批注 / 对话
         for (var i = 0; i < r.items.length; i++) {
             var it = r.items[i];
             if (!settled(it)) continue;
-            if (typeof it.s === 'number') n.hl++;
-            if (it.kind === 'note' || it.kind === 'mine') n.note++;
-            else if (it.kind === 'me' || it.kind === 'ta') n.talk++;
+            var marked = typeof it.s === 'number';
+            if (it.kind === 'note') { if (marked) n.ta++; else n.note++; }
+            else {
+                if (marked) n.hl++;
+                if (it.kind === 'mine') n.note++;
+                else if (it.kind === 'me' || it.kind === 'ta') n.talk++;
+            }
         }
         return n;
     }
@@ -785,7 +895,7 @@
                 var it = r.items[i];
                 if (it.pending) {
                     delete it.pending;
-                    if (!trim(it.text)) continue;   // 一个字没写出来的，撤掉
+                    if (!trim(it.text) || it.kind === 'note') continue;   // 一个字没写出来的、划到一半的草稿，撤掉
                 }
                 keep.push(it);
             }
@@ -871,7 +981,7 @@
     function touch(r) { r.updated = nowIso(); saveBook(); }
 
     /* 让陪读人往一条页边条目里写字。item 已经在账本里占好位置了。 */
-    function writeInto(r, item, kind, buildOpts) {
+    function writeInto(r, item, kind, buildOpts, settle) {
         var token = chatToken();
         item.pending = true;
         delete item.error;
@@ -880,18 +990,20 @@
             return callModel(kind, req, function (full) {
                 if (!alive()) return;
                 item.text = tidyReply(full);
-                patchItemText(item);
+                if (!settle) patchItemText(item);   // 划线交上来的是几行「原句 + 评语」，拆好之前不露
             }).then(function (out) {
                 if (!alive() || (token && chatToken() !== token)) return;
                 item.text = tidyReply(out);
                 delete item.pending;
                 item.at = nowIso();
+                if (settle) settle(item.text);
                 touch(r);
                 render();
             }, function (e) {
                 if (!alive()) return;
                 delete item.pending;
-                if (e && e.code === 'STOPPED') { if (!trim(item.text)) dropItem(r, item.id); }
+                if (e && e.code === 'STOPPED') { if (!trim(item.text) || settle) dropItem(r, item.id); }
+                else if (settle) { item.text = ''; item.error = trim(e && e.message || e) || '没划成。'; }
                 else item.error = trim(e && e.message || e) || '没写成。';
                 render();
             });
@@ -905,10 +1017,36 @@
         return false;
     }
 
+    var freshIds = [];   // 刚落下的划线：下一次重画时让它们「描」出来
+
+    /* 陪读人交上来的几行落账：拆得出划线，就把占位换成一条条划线；拆不出，占位自己当一条普通批注。 */
+    function settleNote(r, item, text) {
+        var to = item.to == null ? item.seg : item.to;
+        var from = item.from == null ? to : item.from;
+        var got = parseMarks(text, r.segs, from, to, settings().marks_max);
+        var at = r.items.indexOf(item);
+        if (at < 0) return;
+        if (!got.marks.length) {
+            item.text = got.plain || text;
+            item.seg = to;
+            return;
+        }
+        var made = [];
+        for (var i = 0; i < got.marks.length; i++) {
+            var m = got.marks[i];
+            made.push({
+                id: uid('n'), seg: m.seg, kind: 'note', text: m.text, quote: m.quote, s: m.s, e: m.e,
+                from: from, to: to, batch: item.batch, at: nowIso()
+            });
+            freshIds.push(made[i].id);
+        }
+        Array.prototype.splice.apply(r.items, [at, 1].concat(made));
+    }
+
     function requestNote(r, seg, from) {
-        var item = { id: uid('n'), seg: seg, kind: 'note', text: '', from: from, at: nowIso() };
+        var item = { id: uid('n'), seg: seg, kind: 'note', text: '', from: from, to: seg, batch: uid('b'), at: nowIso() };
         r.items.push(item);
-        writeInto(r, item, 'note', function () { return { seg: seg, from: from, skip: item.id }; });
+        writeInto(r, item, 'note', function () { return { seg: seg, from: from, skip: item.id }; }, function (text) { settleNote(r, item, text); });
         return item;
     }
 
@@ -938,7 +1076,13 @@
         if (item.pending) return;
         item.text = '';
         if (item.kind === 'note') {
-            writeInto(r, item, 'note', function () { return { seg: item.seg, from: item.from == null ? item.seg : item.from, skip: item.id }; });
+            /* 一次翻页划的几处是一起交上来的，重写也一起重写：留这一条当占位，同一批的其余撤掉 */
+            if (item.batch) {
+                r.items = r.items.filter(function (o) { return o === item || o.batch !== item.batch || o.kind !== 'note'; });
+            }
+            if (item.to != null) item.seg = item.to;
+            delete item.quote; delete item.s; delete item.e;
+            writeInto(r, item, 'note', function () { return { seg: item.seg, from: item.from == null ? item.seg : item.from, skip: item.id }; }, function (text) { settleNote(r, item, text); });
         } else if (item.kind === 'ta') {
             var me = findItem(r, item.re);
             writeInto(r, item, 'ask', function () { return { seg: item.seg, me: me, skip: item.id }; });
@@ -1097,7 +1241,7 @@
     }
 
     function who(it, nm) {
-        if (it.kind === 'note') return nm.companion + ' · 批';
+        if (it.kind === 'note') return nm.companion + (it.quote ? ' · 划' : ' · 批');
         if (it.kind === 'ta') return nm.companion;
         if (it.kind === 'mine') return nm.user + ' · 批';
         if (it.kind === 'me') return nm.user;
@@ -1109,14 +1253,16 @@
         var html = '<div class="' + cls + '" data-item="' + esc(it.id) + '">';
         html += '<div class="mg-it-who">' + esc(who(it, nm)) + '</div>';
         if (it.quote) html += '<div class="mg-it-quote" data-act="flash" data-id="' + esc(it.id) + '">' + esc(clip(it.quote, 140)) + '</div>';
-        if (it.kind !== 'hl' && (trim(it.text) || it.pending)) {
+        var drafting = it.pending && it.kind === 'note';   // 还没拆成划线的草稿
+        if (it.kind !== 'hl' && !drafting && (trim(it.text) || it.pending)) {
             html += '<div class="mg-it-text">' + esc(it.text) + '</div>';
         }
-        if (it.pending && !trim(it.text)) html += '<div class="mg-it-wait">正在写…</div>';
+        if (drafting) html += '<div class="mg-it-wait">正在划…</div>';
+        else if (it.pending && !trim(it.text)) html += '<div class="mg-it-wait">正在写…</div>';
         if (it.error) html += '<div class="mg-it-err">没写成：' + esc(it.error) + '</div>';
         html += '<div class="mg-it-tools">';
         if ((it.kind === 'note' || it.kind === 'ta') && !it.pending) {
-            html += '<button type="button" class="mg-tool" data-act="regen" data-id="' + esc(it.id) + '">' + (it.error ? '再试一次' : '重写') + '</button>';
+            html += '<button type="button" class="mg-tool" data-act="regen" data-id="' + esc(it.id) + '">' + (it.error ? '再试一次' : (it.kind === 'note' ? '重划' : '重写')) + '</button>';
         }
         if (!it.pending) html += '<button type="button" class="mg-tool" data-act="del" data-id="' + esc(it.id) + '" aria-label="删掉这一条">删</button>';
         html += '</div></div>';
@@ -1187,7 +1333,7 @@
             html += '<div class="mg-book' + (r === cur ? ' is-cur' : '') + '">' +
                 '<div class="mg-book-t">' + esc(r.title || '无题') + '</div>' +
                 '<div class="mg-book-d">' + esc(r.name) + ' · #' + r.mes + ' · 读到 ' + (r.cursor + 1) + '/' + r.segs.length + ' 段' +
-                ' · 划线 ' + n.hl + ' · 批注 ' + n.note + ' · 对话 ' + n.talk + (trim(r.closing) ? ' · 有读后感' : '') + '</div>' +
+                ' · 你划 ' + n.hl + ' · ' + esc(taLabel()) + ' 划 ' + n.ta + ' · 批注 ' + n.note + ' · 对话 ' + n.talk + (trim(r.closing) ? ' · 有读后感' : '') + '</div>' +
                 '<div class="mg-book-bar"><div class="mg-book-fill" style="width:' + Math.round((r.cursor + 1) / r.segs.length * 100) + '%"></div></div>' +
                 '<div class="mg-row">' +
                 '<button type="button" class="mg-btn" data-act="resume" data-i="' + i + '">' + (r.cursor >= r.segs.length - 1 ? '翻开' : '接着读') + '</button>' +
@@ -1216,7 +1362,7 @@
         var has = false;
         for (var i = 0; i < list.length; i++) {
             var n = countKinds(list[i]);
-            if (n.hl || n.note || n.talk || trim(list[i].closing)) has = true;
+            if (n.hl || n.ta || n.note || n.talk || trim(list[i].closing)) has = true;
         }
         if (!has) html += '<div class="mg-empty-d">' + (notesScope === 'this' && !cur ? '还没摊开哪一篇。' : '还没有划线和批注。读的时候选中一句话，底下会出现「划线」和「问」。') + '</div>';
         else html += '<pre class="mg-md">' + esc(md) + '</pre>';
@@ -1299,7 +1445,8 @@
 
         html += '<div class="mg-sec"><div class="mg-sec-t">怎么读</div>';
         html += field('每段大约多少字', '<input type="number" inputmode="numeric" data-set="seg_size" value="' + esc(s.seg_size) + '" min="80" max="4000" step="20">', '只影响之后新摊开的篇目，读到一半的不重切。');
-        html += '<label class="mg-check"><input type="checkbox" data-set="auto_note"' + (s.auto_note ? ' checked' : '') + '><span>每翻一段，陪读人自己在页边批一句</span></label>';
+        html += '<label class="mg-check"><input type="checkbox" data-set="auto_note"' + (s.auto_note ? ' checked' : '') + '><span>每翻一段，陪读人自己把喜欢的地方划出来</span></label>';
+        html += field('每段最多划几处', '<input type="number" inputmode="numeric" data-set="marks_max" value="' + esc(s.marks_max) + '" min="1" max="6">');
         html += field('前情带几层楼', '<input type="number" inputmode="numeric" data-set="prior_floors" value="' + esc(s.prior_floors) + '" min="0" max="20">', '这一篇之前的几层楼，让陪读人知道来龙去脉。0 = 不带。');
         html += field('已读正文最多带多少字', '<input type="number" inputmode="numeric" data-set="read_budget" value="' + esc(s.read_budget) + '" min="500" max="60000" step="500">', '超过时只带离现在最近的部分。');
         html += '</div>';
@@ -1323,7 +1470,7 @@
 
         html += '<div class="mg-sec"><div class="mg-sec-t">三句交代</div>';
         html += '<div class="mg-sec-d">每次请陪读人动笔时，最后跟的那句话。留空 = 用默认。</div>';
-        html += field('翻页批注', '<textarea data-set="prompts.note" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.note) + '">' + esc(s.prompts.note) + '</textarea>');
+        html += field('翻页划线', '<textarea data-set="prompts.note" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.note) + '">' + esc(s.prompts.note) + '</textarea>');
         html += field('回你的话', '<textarea data-set="prompts.ask" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.ask) + '">' + esc(s.prompts.ask) + '</textarea>');
         html += field('读后感', '<textarea data-set="prompts.closing" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.closing) + '">' + esc(s.prompts.closing) + '</textarea>');
         html += '</div>';
@@ -1331,7 +1478,7 @@
         html += '<div class="mg-sec"><div class="mg-sec-t">幕后</div>';
         html += '<div class="mg-sec-d">最近一次发给陪读人的原文，一字不差。它看得到的就是这些。</div>';
         if (lastRequest) {
-            html += '<div class="mg-sec-d">' + esc({ note: '翻页批注', ask: '回话', closing: '读后感', test: '测试' }[lastRequest.kind] || lastRequest.kind) + ' · ' + esc(lastRequest.at.slice(11, 19)) + '</div>';
+            html += '<div class="mg-sec-d">' + esc({ note: '翻页划线', ask: '回话', closing: '读后感', test: '测试' }[lastRequest.kind] || lastRequest.kind) + ' · ' + esc(lastRequest.at.slice(11, 19)) + '</div>';
             html += '<pre class="mg-md">' + esc('〔系统〕\n' + lastRequest.system + '\n\n〔正文〕\n' + lastRequest.user) + '</pre>';
         } else {
             html += '<div class="mg-empty-d">这次打开酒馆之后还没发过。</div>';
@@ -1399,6 +1546,12 @@
             $('#mg_foot').empty().hide();
         }
         $b.scrollTop(keepScroll);
+        if (freshIds.length && tab === 'read') {
+            for (var f = 0; f < freshIds.length; f++) {
+                $p.find('.mg-mark[data-id="' + freshIds[f] + '"], .mg-it[data-item="' + freshIds[f] + '"]').addClass('is-new');
+            }
+            freshIds = [];
+        }
         syncBusy();
     }
 
@@ -1862,6 +2015,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
+            locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,
             clipTail: clipTail, fillMacros: fillMacros, buildRequest: buildRequest, tidyReply: tidyReply,
             markSegment: markSegment, rangesOf: rangesOf, exportMarkdown: exportMarkdown, countKinds: countKinds,

@@ -257,6 +257,33 @@
     cursor: pointer;
 }
 
+/* 陪读人划的：朱笔下划线。你划的是荧光笔，一眼分得清。 */
+#mg_panel .mg-mark.mg-mark-ta {
+    background: transparent !important;
+    padding: 0;
+    border-radius: 0;
+    text-decoration: underline;
+    text-decoration-color: var(--mg-red);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.28em;
+    -webkit-text-decoration-skip-ink: none;
+    text-decoration-skip-ink: none;
+}
+
+#mg_panel .mg-mark.mg-mark-ta.is-new { animation: mg-ink 1.6s ease-out; }
+#mg_panel .mg-it.is-new { animation: mg-arrive 0.5s ease-out; }
+
+@keyframes mg-ink {
+    0% { text-decoration-color: transparent; box-shadow: inset 0 -1.2em 0 rgba(200, 80, 50, 0.28); }
+    45% { text-decoration-color: var(--mg-red); box-shadow: inset 0 -1.2em 0 rgba(200, 80, 50, 0.28); }
+    100% { text-decoration-color: var(--mg-red); box-shadow: inset 0 -1.2em 0 transparent; }
+}
+
+@keyframes mg-arrive {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+}
+
 #mg_panel .mg-mark.is-flash,
 #mg_panel .mg-it.is-flash { animation: mg-flash 1.1s ease; }
 
@@ -313,6 +340,8 @@
     color: var(--mg-dim) !important;
     cursor: pointer;
 }
+
+#mg_panel .mg-it-note .mg-it-quote { border-left-color: var(--mg-red); }
 
 #mg_panel .mg-it-wait {
     font-family: var(--mg-kai) !important;
@@ -834,6 +863,8 @@
     #mg_panel .mg-it-wait,
     #mg_panel .mg-busy-dot,
     #mg_panel .mg-mark.is-flash,
-    #mg_panel .mg-it.is-flash { animation: none; }
+    #mg_panel .mg-it.is-flash,
+    #mg_panel .mg-mark.mg-mark-ta.is-new,
+    #mg_panel .mg-it.is-new { animation: none; }
     #mg_panel .mg-prog-bar { transition: none; }
 }

@@ -158,5 +158,12 @@ eq(/挑 4 到 7 处/.test(uAll), true, '处数：这一次要几处，由这一�
 eq([reqAll.min_tokens, m.buildRequest('ask', rq, { seg: 2, names: { user: '我', char: '她', companion: '猫猫' } }).min_tokens], [300 + 7 * 120, undefined], '处数：划线的请求带着「回复至少留多长」，问话的不带');
 eq(/第一段。[\s\S]*第二段。[\s\S]*第三段。/.test(uAll), true, '处数：整篇三段都在「刚翻到的这段」里');
 
+/* ---- 原文上的气泡：先收着，点了才开 ---- */
+eq(m.defaultSettings().inplace_fold, true, '收着：默认是先收着');
+eq([m.inOpen({}, true), m.inOpen({ open: true }, true), m.inOpen({ open: true, shut: true }, true), m.inOpen(null, true)], [false, true, true, false], '收着：先收着的读法里，只看有没有点开过');
+eq([m.inOpen({}, false), m.inOpen({ shut: true }, false), m.inOpen({ open: true, shut: true }, false)], [true, false, false], '收着：一划上就摊开的读法里，只看有没有叉掉');
+eq([m.hasBubble({ kind: 'note', text: '有话' }), m.hasBubble({ kind: 'hl', text: '' , quote: 'x' }), m.hasBubble({ kind: 'note', text: '', pending: true }), m.hasBubble({ kind: 'note', text: '', error: '没成' }), m.hasBubble({ kind: 'ta', text: '', pending: true }), m.hasBubble({ kind: 'mine', text: '我批的' }), m.hasBubble(null)],
+  [true, false, false, false, true, true, false], '收着：只划线没写字的、还在划的、没划成的，都没有气泡可开');
+
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
 process.exit(fails ? 1 : 0);

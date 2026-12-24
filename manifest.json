@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "江 × Claude",
-    "version": "0.8.0",
+    "version": "0.9.0",
     "minimum_client_version": "1.14.0",
     "homePage": "https://github.com/upcjiangxiaoyi-art/marginalia"
 }

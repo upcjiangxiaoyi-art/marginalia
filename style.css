@@ -1080,6 +1080,9 @@
     transition: background-color 0.9s ease;
 }
 
+/* 批注摊开着的那条线：垫一层很淡的底色，看得出气泡是哪一句的 */
+#chat .mes .mg-in-mark.is-open { background: rgba(208, 100, 74, 0.14); border-radius: 2px; }
+
 #chat .mes .mg-in-mark.mg-in-ta.mg-in-wait { text-decoration-color: transparent !important; }
 #chat .mes .mg-in-mark.mg-in-me.mg-in-wait { background: transparent; }
 
@@ -1119,6 +1122,12 @@
 }
 
 #chat .mes .mg-in-bub.mg-in-wait { opacity: 0; transform: translateY(6px); }
+
+#chat .mes .mg-in-bub.is-pop { animation: mg-in-pop 0.24s ease-out; }
+@keyframes mg-in-pop {
+    0% { opacity: 0; transform: translateY(-5px); }
+    100% { opacity: 1; transform: none; }
+}
 
 #chat .mes .mg-in-bub.is-flash { animation: mg-in-flash 0.9s ease-out; }
 @keyframes mg-in-flash {

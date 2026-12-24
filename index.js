@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.11.0';
+    var VERSION = '0.12.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -210,6 +210,7 @@
             marks_whole: 15,      // 一口气读好几段（原文共读、一口气翻到底）时，整次最多划几处
             inplace_chip: true,   // 最新一篇回复下面放一颗「共读这篇」
             inplace_fold: true,   // 原文上的批注先收着，点红线才打开（false：一划上就摊开）
+            inplace_pos: 'top',   // 「共读这篇」「讲解这篇」那一排放在这一楼正文的上面（top）还是下面（bottom）
             prior_floors: 2,
             read_budget: 6000,
             summary_tags: 'report,摘要',
@@ -2127,6 +2128,10 @@
         html += '<label class="mg-check"><input type="checkbox" data-set="auto_note"' + (s.auto_note ? ' checked' : '') + '><span>每翻一段，陪读人自己把喜欢的地方划出来</span></label>';
         html += '<label class="mg-check"><input type="checkbox" data-set="inplace_chip"' + (s.inplace_chip ? ' checked' : '') + '><span>最新一篇回复下面放「共读这篇」「讲解这篇」（点了才读，就在原文那一楼上划）</span></label>';
         html += '<label class="mg-check"><input type="checkbox" data-set="inplace_fold"' + (s.inplace_fold ? ' checked' : '') + '><span>原文上的批注先收着，点红线才打开（不勾：一划上就全摊开）</span></label>';
+        html += field('原文上那排按钮放在', '<select data-set="inplace_pos">' +
+            '<option value="top"' + (s.inplace_pos !== 'bottom' ? ' selected' : '') + '>这一楼正文的上面（读之前就能点）</option>' +
+            '<option value="bottom"' + (s.inplace_pos === 'bottom' ? ' selected' : '') + '>这一楼正文的下面（读完再点）</option></select>',
+            '放上面时，「这一场」小结和回复建议仍然排在正文下面，免得还没读就看到；读完以后用的「全部展开」「撤掉划线」也在下面。');
         html += '<div class="mg-pair">' +
             field('每段最多划几处', '<input type="number" inputmode="numeric" data-set="marks_max" value="' + esc(s.marks_max) + '" min="1" max="6">') +
             field('一口气读完时最多划几处', '<input type="number" inputmode="numeric" data-set="marks_whole" value="' + esc(s.marks_whole) + '" min="1" max="30">') +
@@ -2691,7 +2696,7 @@
             if (path === 'font_size') applyLook();
             if (path === 'show_button') syncMesButtons();
             if (path === 'api.use_tavern') render();
-            if (path === 'inplace_chip' || path === 'inplace_fold' || path === 'companion') paintSoon(0);
+            if (path === 'inplace_chip' || path === 'inplace_fold' || path === 'inplace_pos' || path === 'companion') paintSoon(0);
             if (path === 'api.url' || path === 'api.key' || path === 'api.model') refreshPresetBar();
             if (path === 'body_tag' || path === 'drop_tags' || path === 'drop_code' || path === 'summary_tags') renderPeek();
             if (/^(lore_|recap_|summary_|prior_|read_)/.test(path)) {
@@ -2778,10 +2783,9 @@
         var r = got.r, last = r.segs.length - 1;
         mode = modeOf(mode == null ? settings().mode : mode);
         r.inplace = true;
-        if (!notePending(r)) {
-            var from = reachOf(r, mode === 'gloss') + 1;
-            if (from <= last) { r.cursor = last; requestNote(r, last, from, mode); }
-        }
+        /* 这一档读到哪儿了（正在读的那一条也算）：读到底了就不再发。另一档正在读也不拦——排着队，一档一档来。 */
+        var from = reachOf(r, mode === 'gloss') + 1;
+        if (from <= last) { r.cursor = last; requestNote(r, last, from, mode); }
         touch(r);
         render();
         paintSoon(0);
@@ -2990,19 +2994,37 @@
         inp.watching = still;
     }
 
-    function barHtml(r, on, tail, nm, gaveUp, fold, pins, opened) {
-        var html = '', i;
-        if (on && tail && tail.length) {
-            html += '<div class="mg-in-tail">';
-            for (i = 0; i < tail.length; i++) html += inBubble(tail[i], nm, true).outerHTML;
-            html += '</div>';
-        }
-        html += '<div class="mg-in-row">';
+    var READ_P = '<button type="button" class="mg-in-btn mg-in-go" data-mgact="read" data-mode="pal">共读这篇</button>';
+    var READ_G = '<button type="button" class="mg-in-btn mg-in-gl" data-mgact="read" data-mode="gloss">讲解这篇</button>';
+
+    /* 这一档还能不能点：读过了、正在读、没读成的，都不再给按钮 */
+    function gearFree(r, g) { return !r || !hasNote(r, g); }
+    function readBtns(r) { return (gearFree(r, false) ? READ_P : '') + (gearFree(r, true) ? READ_G : ''); }
+    function toggleBtn(pins, opened) {
+        if (!pins) return '';
+        return opened < pins
+            ? '<button type="button" class="mg-in-btn" data-mgact="open-all">全部展开</button>'
+            : '<button type="button" class="mg-in-btn" data-mgact="shut-all">全部收起</button>';
+    }
+    var KEEP_BTNS = '<button type="button" class="mg-in-btn" data-mgact="hide">撤掉划线</button>' +
+        '<button type="button" class="mg-in-btn" data-mgact="panel">在页边里看</button>';
+
+    /* 没处可钉、排在这一楼下面的批注（「这一场」和回复建议也在这儿）。永远在正文后面：放前面就剧透了。 */
+    function tailHtml(on, tail, nm) {
+        if (!on || !tail || !tail.length) return '';
+        var html = '<div class="mg-in-tail">';
+        for (var i = 0; i < tail.length; i++) html += inBubble(tail[i], nm, true).outerHTML;
+        return html + '</div>';
+    }
+
+    /* 那一排。head = true：放在正文上面的那一排，只管「开读」和进度，读完以后的几颗（全部展开、撤掉、进面板）归脚下那一排，
+     * 免得读到一半它忽然变成两行，把正文往下挤。head = false：整排都在正文下面（老样子）。 */
+    function rowHtml(r, on, nm, gaveUp, fold, pins, opened, head) {
+        var html = '<div class="mg-in-row">', i;
         var pend = r && notePending(r), bad = r && noteFailed(r);
-        var READ_P = '<button type="button" class="mg-in-btn mg-in-go" data-mgact="read" data-mode="pal">共读这篇</button>';
-        var READ_G = '<button type="button" class="mg-in-btn mg-in-gl" data-mgact="read" data-mode="gloss">讲解这篇</button>';
         if (pend && on) {
-            html += '<span class="mg-in-note">' + esc(nm.companion) + (pend.g ? ' 在捋这一篇的门道…' : ' 在看这一篇…') + '</span><button type="button" class="mg-in-btn" data-mgact="stop">停</button>';
+            html += '<span class="mg-in-note">' + esc(nm.companion) + (pend.g ? ' 在捋这一篇的门道…' : ' 在看这一篇…') + '</span>' +
+                '<button type="button" class="mg-in-btn" data-mgact="stop">停</button>' + readBtns(r);   // 另一档可以先点上，排着队读
         } else if (bad && on) {
             html += '<span class="mg-in-note mg-in-bad">' + (bad.g ? '没讲成' : '没读成') + esc(usingLabel()) + '：' + esc(clip(bad.error, 120)) + '</span>' +
                 '<button type="button" class="mg-in-btn" data-mgact="retry">再试一次</button>';
@@ -3022,20 +3044,24 @@
             html += '<span class="mg-in-note">' + esc(nm.companion) + ' ' + said.join('，') +
                 (fold && pins && !opened ? (nP && nG ? '，点线看批注' : nG ? '，点绿线看讲解' : '，点红线看批注') : '') +
                 (gaveUp ? '。这一楼的画面一直被别的扩展重画，线划不稳，批注先排在这儿' : '') + '</span>';
-            if (pins) {
-                html += opened < pins
-                    ? '<button type="button" class="mg-in-btn" data-mgact="open-all">全部展开</button>'
-                    : '<button type="button" class="mg-in-btn" data-mgact="shut-all">全部收起</button>';
-            }
-            if (!hasP) html += READ_P;
-            if (!hasG) html += READ_G;
-            html += '<button type="button" class="mg-in-btn" data-mgact="hide">撤掉划线</button>' +
-                '<button type="button" class="mg-in-btn" data-mgact="panel">在页边里看</button>';
+            if (!head) html += toggleBtn(pins, opened);
+            html += readBtns(r);
+            if (!head) html += KEEP_BTNS;
         } else {
             html += READ_P + READ_G;
         }
-        html += '</div>';
-        return html;
+        return html + '</div>';
+    }
+
+    /* 那一排放在正文上面时，正文下面另有的一小排：读完了人在楼底，全部展开、另一档、撤掉、进面板都在手边，不用划回去 */
+    function footRowHtml(r, on, pins, opened) {
+        if (!on || !r || notePending(r) || noteFailed(r) || !hasNote(r)) return '';
+        return '<div class="mg-in-row">' + toggleBtn(pins, opened) + readBtns(r) + KEEP_BTNS + '</div>';
+    }
+
+    /* 整排都放正文下面时的那一条：批注 + 那一排 */
+    function barHtml(r, on, tail, nm, gaveUp, fold, pins, opened) {
+        return tailHtml(on, tail, nm) + rowHtml(r, on, nm, gaveUp, fold, pins, opened, false);
     }
 
     function sigOf(r, nm, fold) {
@@ -3048,7 +3074,32 @@
     }
 
     function dropBar(st) {
-        if (st && st.bar) { if (st.bar.parentNode) st.bar.parentNode.removeChild(st.bar); st.bar = null; inp.work++; }
+        if (!st) return;
+        if (st.bar) { if (st.bar.parentNode) st.bar.parentNode.removeChild(st.bar); st.bar = null; inp.work++; }
+        if (st.head) { if (st.head.parentNode) st.head.parentNode.removeChild(st.head); st.head = null; inp.work++; }
+    }
+
+    /* 把一条摆到正文的上面（key = 'head'）或下面（key = 'bar'）。html 为空就撤掉。 */
+    function putBar(st, key, textEl, html) {
+        var el = st[key], top = key === 'head';
+        if (!html) {
+            if (el) { if (el.parentNode) el.parentNode.removeChild(el); st[key] = null; inp.work++; }
+            return;
+        }
+        if (!el) {
+            var kids = textEl.parentNode.children;
+            for (var k = 0; k < kids.length; k++) {
+                if (kids[k].classList.contains('mg-in-bar') && kids[k].classList.contains('mg-in-top') === top) el = kids[k];
+            }
+            if (!el) {
+                el = document.createElement('div');
+                el.className = top ? 'mg-in-bar mg-in-top' : 'mg-in-bar';
+                textEl.parentNode.insertBefore(el, top ? textEl : textEl.nextSibling);
+            }
+            el.__mgHtml = null;
+            st[key] = el;
+        }
+        if (el.__mgHtml !== html) { el.innerHTML = html; el.__mgHtml = html; inp.work++; }
     }
 
     /* 一楼。env 是这一轮重画共用的东西（见 paintAll）。
@@ -3065,8 +3116,9 @@
 
         var textEl = mesEl.querySelector('.mes_text');
         if (!textEl) return;
-        if (!st || st.text !== textEl) st = mesEl.__mg = { text: textEl, sig: '', n: 0, tail: [], log: [], off: false, bar: null };
+        if (!st || st.text !== textEl) st = mesEl.__mg = { text: textEl, sig: '', n: 0, tail: [], log: [], off: false, bar: null, head: null };
         if (st.bar && st.bar.parentNode !== textEl.parentNode) st.bar = null;
+        if (st.head && st.head.parentNode !== textEl.parentNode) st.head = null;
         if (textEl.querySelector('textarea')) {   // 正在编辑这一楼：让开
             dropBar(st);
             st.sig = null;
@@ -3110,18 +3162,15 @@
             if (!st.n) mesEl.__mg = null;   // 这一楼上已经没有我们的东西了
             return;
         }
-        var html = barHtml(r, on, st.tail, nm, st.off, env.fold, st.pins || 0, st.opened || 0);
-        if (!st.bar) {
-            var kids = textEl.parentNode.children;
-            for (var k = 0; k < kids.length; k++) if (kids[k].classList.contains('mg-in-bar')) st.bar = kids[k];
-            if (!st.bar) {
-                st.bar = document.createElement('div');
-                st.bar.className = 'mg-in-bar';
-                textEl.parentNode.insertBefore(st.bar, textEl.nextSibling);
-            }
-            st.bar.__mgHtml = null;
+        var pins = st.pins || 0, opened = st.opened || 0;
+        if (env.top) {
+            /* 那一排在正文上面：读之前就能点。排在楼下面的批注（「这一场」、回复建议）和读完以后用的几颗留在正文下面。 */
+            putBar(st, 'head', textEl, rowHtml(r, on, nm, st.off, env.fold, pins, opened, true));
+            putBar(st, 'bar', textEl, tailHtml(on, st.tail, nm) + footRowHtml(r, on, pins, opened));
+        } else {
+            putBar(st, 'head', textEl, '');
+            putBar(st, 'bar', textEl, barHtml(r, on, st.tail, nm, st.off, env.fold, pins, opened));
         }
-        if (st.bar.__mgHtml !== html) { st.bar.innerHTML = html; st.bar.__mgHtml = html; inp.work++; }
     }
 
     /* 过一遍。返回这一遍真的动了几处页面（0 = 白跑）。
@@ -3134,7 +3183,7 @@
         try { c = ctx(); s = settings(); book = getBook(false); } catch (e) { return 0; }
         var chat = c.chat || [];
         var env = {
-            chip: !!s.inplace_chip, fold: !!s.inplace_fold, gen: isGenerating(), latest: -1, byKey: null,
+            chip: !!s.inplace_chip, fold: !!s.inplace_fold, top: s.inplace_pos !== 'bottom', gen: isGenerating(), latest: -1, byKey: null,
             user: trim(c.name1) || '你', char: trim(c.name2) || '角色', companion: trim(s.companion) || '陪读人'
         };
         for (var j = chat.length - 1; j >= 0; j--) {

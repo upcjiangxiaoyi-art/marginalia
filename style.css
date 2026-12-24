@@ -1262,6 +1262,10 @@
     font-style: normal;
 }
 
+/* 放在正文上面的那一排：不用给换回复箭头让位；定个最小高度，按钮换成一行字时正文不跟着跳 */
+#chat .mes .mg-in-bar.mg-in-top { margin: 0.1em 0 0.55em; padding-right: 0; }
+#chat .mes .mg-in-bar.mg-in-top .mg-in-row { min-height: 30px; }
+
 #chat .mes .mg-in-tail { margin-bottom: 0.3em; }
 #chat .mes .mg-in-tail .mg-in-bub { font-size: 1.04em; margin-left: 0; }
 

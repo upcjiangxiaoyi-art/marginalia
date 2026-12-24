@@ -165,5 +165,57 @@ eq([m.inOpen({}, false), m.inOpen({ shut: true }, false), m.inOpen({ open: true,
 eq([m.hasBubble({ kind: 'note', text: '有话' }), m.hasBubble({ kind: 'hl', text: '' , quote: 'x' }), m.hasBubble({ kind: 'note', text: '', pending: true }), m.hasBubble({ kind: 'note', text: '', error: '没成' }), m.hasBubble({ kind: 'ta', text: '', pending: true }), m.hasBubble({ kind: 'mine', text: '我批的' }), m.hasBubble(null)],
   [true, false, false, false, true, true, false], '收着：只划线没写字的、还在划的、没划成的，都没有气泡可开');
 
+/* ---- 两档：陪伴 / 讲解 ---- */
+var ds = m.defaultSettings();
+eq([ds.mode, ds.gloss_persona === m.GLOSS_PERSONA, ds.gloss_prompts], ['pal', true, { note: '', ask: '', closing: '' }], '两档：默认是陪伴档，讲解档的人设和三句也备着');
+eq([m.modeOf('gloss'), m.modeOf('pal'), m.modeOf(undefined), m.modeOf('别的')], ['gloss', 'pal', 'pal', 'pal'], '两档：认不出的档位一律当陪伴');
+var oldUser = m.fillDefaults({ companion: '猫猫', persona: '我自己写的人设', prompts: { note: '我自己写的交代' } }, m.defaultSettings());
+eq([oldUser.mode, oldUser.persona, oldUser.prompts.note, oldUser.gloss_persona === m.GLOSS_PERSONA], ['pal', '我自己写的人设', '我自己写的交代', true], '两档：老用户升级后还在陪伴档，自己改过的人设和交代不动');
+var nmz = { user: '我', char: '她', companion: '猫猫' };
+var rg = { key: 'k', mes: 3, name: '她', title: 't', segs: ['第一段。', '第二段。', '第三段。'], cursor: 2, items: [] };
+var palReq = m.buildRequest('note', rg, { seg: 2, from: 0, max: 9, names: nmz });
+var gReq = m.buildRequest('note', rg, { seg: 2, from: 0, max: 9, names: nmz, mode: 'gloss' });
+ok(/一起追这篇文的人/.test(palReq.system) && !/懂行的朋友/.test(palReq.system) && /哪句让你停了一下/.test(palReq.user) && /挑 6 到 9 处/.test(palReq.user) && !/这一场/.test(palReq.user), '两档：不说哪一档就是陪伴档，和以前一样');
+ok(/懂行的朋友/.test(gReq.system) && !/一起追这篇文/.test(gReq.system) && /拿不准的直说拿不准/.test(gReq.system) && /不编法条编号/.test(gReq.system), '讲解档：换成懂行朋友的人设，带着「拿不准就说、不编」');
+ok(/【共读规矩】/.test(gReq.system) && /后面的还没翻开/.test(gReq.system), '讲解档：共读规矩照旧（不剧透、不续写）');
+ok(/哪里外行读到会卡住/.test(gReq.user) && /紧跟着写你的讲解/.test(gReq.user) && /最多 9 处：有几处要讲就讲几处，不凑数/.test(gReq.user) && !/挑 \d+ 到/.test(gReq.user), '讲解档：只有上限没有下限，不逼着凑数');
+ok(/以「这一场：」开头/.test(gReq.user) && /先一句话说清到底发生了什么、眼下谁占上风/.test(gReq.user) && /是怎么一步步做到的、每一步图的是什么/.test(gReq.user), '讲解档：整篇一口气读时，另要一行「这一场：」把这场戏捋一遍');
+var gPart = m.buildRequest('note', rg, { seg: 2, from: 1, max: 6, names: nmz, mode: 'gloss' });
+var gOne = m.buildRequest('note', rg, { seg: 1, from: 1, max: 3, names: nmz, mode: 'gloss' });
+ok(!/这一场：/.test(gPart.user) && !/这一场：/.test(gOne.user) && /就只写一句不带「」的话说一声/.test(gOne.user), '讲解档：只读了其中几段的不要「这一场」');
+eq([palReq.min_tokens, gReq.min_tokens, palReq.mode, gReq.mode], [300 + 9 * 120, 600 + 9 * 200, 'pal', 'gloss'], '讲解档：讲解比感想长，回复长度留得更多');
+eq([m.tokensFor(3, 'gloss'), m.tokensFor(15, 'gloss'), m.tokensFor(15), m.tokensFor(15, 'pal')], [1200, 3600, 2100, 2100], '讲解档：一处按 200 算');
+ok(m.noteFormat(15) === m.noteFormat(15, 'pal', true) && /挑 10 到 15 处，从头到尾都要划到/.test(m.noteFormat(15)) && /挑 1 到 3 处，宁少勿滥/.test(m.noteFormat(3)), '陪伴档：交货格式没变');
+var sg = m.defaultSettings(); sg.mode = 'gloss';
+var gAsk = m.buildRequest('ask', rg, { settings: sg, names: nmz, seg: 2, me: { id: 'm1', kind: 'me', seg: 2, text: '什么叫对赌' } });
+ok(/懂行的朋友/.test(gAsk.system) && /多半是哪里没看懂/.test(gAsk.user) && /什么叫对赌/.test(gAsk.user), '讲解档：设置里选了讲解，问话也用讲解档答');
+ok(/把这一篇捋一遍/.test(m.buildRequest('closing', rg, { settings: sg, names: nmz }).user), '讲解档：读后感换成「把这一篇捋一遍」');
+ok(/哪句让你停了一下/.test(m.buildRequest('note', rg, { settings: sg, names: nmz, seg: 2, from: 0, mode: 'pal' }).user), '两档：点名要陪伴档的，不管设置里选的是什么');
+sg.gloss_prompts.note = '只讲法律上的事。'; sg.gloss_persona = '你是 {{user}} 的律师朋友 {{companion}}。';
+var gOwn = m.buildRequest('note', rg, { settings: sg, names: nmz, seg: 2, from: 0 });
+ok(/^你是 我 的律师朋友 猫猫。/.test(gOwn.system) && /只讲法律上的事。/.test(gOwn.user) && !/哪里外行读到会卡住/.test(gOwn.user) && /紧跟着写你的讲解/.test(gOwn.user), '讲解档：人设和交代可以自己改，交货格式照旧由页边加');
+eq([m.promptFor('note', sg, 'pal') === m.DEFAULT_PROMPTS.note, m.personaFor(sg, 'pal') === m.DEFAULT_PERSONA], [true, true], '两档：改讲解档的，不动陪伴档的');
+var rPrev = { key: 'k', mes: 3, name: '她', title: 't', segs: ['第一段。', '第二段。'], cursor: 1, items: [
+    { id: 'p1', seg: 0, kind: 'note', quote: '第一段', s: 0, e: 3, text: '啊' },
+    { id: 'g1', seg: 0, kind: 'note', g: 1, quote: '第一段', s: 0, e: 3, text: '这是行话' }] };
+var gNext = m.buildRequest('note', rPrev, { seg: 1, from: 1, names: nmz, mode: 'gloss' }).user, pNext = m.buildRequest('note', rPrev, { seg: 1, from: 1, names: nmz }).user;
+ok(/【你前面讲过的，别重复】\n· 「第一段」这是行话/.test(gNext) && !/「第一段」啊/.test(gNext) && /【你前面划过的、说过的，别重复】\n· 「第一段」啊/.test(pNext) && !/这是行话/.test(pNext), '两档：「别重复」只列同一档自己说过的');
+
+var segG = ['他提出做一轮对赌，条件是三年内上市。她没接话，只把茶杯转了半圈。'];
+var pm = m.parseMarks('「做一轮对赌」对赌就是先签个赌约\n「三年内上市」这是给她划了条线\n这一场：他拿上市当筹码，逼她表态。\n她没接，等于把球踢了回去。', segG, 0, 0, 5);
+eq([pm.marks.length, pm.marks[0].quote, pm.sum, pm.plain], [2, '做一轮对赌', '他拿上市当筹码，逼她表态。\n她没接，等于把球踢了回去。', ''], '讲解档：划线照拆，不带「」的那几行另外交出来当「这一场」');
+eq([m.parseMarks('【这一场】：只是喝茶。', segG, 0, 0, 5).sum, m.parseMarks('这一场:只是喝茶。', segG, 0, 0, 5).sum, m.parseMarks('只是喝茶。', segG, 0, 0, 5).sum], ['只是喝茶。', '只是喝茶。', '只是喝茶。'], '讲解档：「这一场」的抬头怎么写都认，不写也认');
+eq(m.parseMarks('「原文里根本没有的一句」讲解讲解\n这一场：喝茶。', segG, 0, 0, 5).sum, '喝茶。', '讲解档：抄错原文、没划上的那行不会混进「这一场」');
+eq([m.parseMarks('就是稳。', segG, 0, 0, 3).plain, m.parseMarks('「做一轮对赌」啊这', segG, 0, 0, 3).sum], ['就是稳。', ''], '陪伴档：只说一句的照旧是普通批注');
+
+eq([m.threadLine({ kind: 'note', g: 1, quote: '做一轮对赌', text: '对赌是…' }, nmz), m.threadLine({ kind: 'note', g: 1, sum: 1, text: '他逼她表态。' }, nmz), m.threadLine({ kind: 'note', quote: '做一轮对赌', text: '啊' }, nmz)],
+    ['猫猫 讲解「做一轮对赌」：对赌是…', '猫猫（把这一场捋了一遍）：他逼她表态。', '猫猫 划下「做一轮对赌」：啊'], '两档：回头带进请求里时，讲解和感想分得清');
+var mdG = m.exportMarkdown([{ title: 't', name: '她', mes: 3, cursor: 0, segs: segG, items: [
+    { id: 'a', seg: 0, kind: 'note', g: 1, quote: '做一轮对赌', s: 3, e: 8, text: '对赌是…' },
+    { id: 'b', seg: 0, kind: 'note', g: 1, sum: 1, text: '他逼她表态。' },
+    { id: 'c', seg: 0, kind: 'note', quote: '茶杯转了半圈', s: 24, e: 30, text: '啊' }], closing: '捋完了', closing_g: 1 }], { user: '我', companion: '猫猫' });
+ok(/\*\*猫猫 讲\*\*：对赌是…/.test(mdG) && /\*\*猫猫 · 这一场\*\*：他逼她表态。/.test(mdG) && /\*\*猫猫 批\*\*：啊/.test(mdG) && /## 猫猫 把这一篇捋了一遍/.test(mdG), '两档：导出的笔记里也分得清');
+ok(/mg-mark-ta mg-mark-g/.test(m.markSegment(segG[0], m.rangesOf({ items: [{ id: 'a', seg: 0, kind: 'note', g: 1, s: 3, e: 8 }] }, 0))) && !/mg-mark-g/.test(m.markSegment(segG[0], m.rangesOf({ items: [{ id: 'a', seg: 0, kind: 'note', s: 3, e: 8 }] }, 0))), '两档：面板里讲解的线另是一种');
+
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
 process.exit(fails ? 1 : 0);

@@ -15,6 +15,7 @@
     --mg-line: #ddd2bf;
     --mg-red: #a8412b;      /* 朱批：陪读人写的字 */
     --mg-blue: #2f4f73;     /* 墨蓝：你写的字 */
+    --mg-green: #1f7a68;    /* 青绿：讲解档的注释 */
     --mg-hl: rgba(238, 190, 70, 0.42);
     --mg-btn: #efe6d5;
     --mg-on: #2b2622;
@@ -52,6 +53,7 @@
     --mg-line: #3b3632;
     --mg-red: #e58d73;
     --mg-blue: #92b4dc;
+    --mg-green: #6cc4ae;
     --mg-hl: rgba(238, 190, 70, 0.26);
     --mg-btn: #322e2a;
     --mg-on: #e7e0d4;
@@ -274,7 +276,15 @@
     text-decoration-skip-ink: none;
 }
 
+/* 讲解档划的：青绿虚线。红线是感想，绿线是注释。 */
+#mg_panel .mg-mark.mg-mark-ta.mg-mark-g {
+    text-decoration-color: var(--mg-green);
+    -webkit-text-decoration-style: dashed;
+    text-decoration-style: dashed;
+}
+
 #mg_panel .mg-mark.mg-mark-ta.is-new { animation: mg-ink 1.6s ease-out; }
+#mg_panel .mg-mark.mg-mark-ta.mg-mark-g.is-new { animation: mg-arrive 0.5s ease-out; }
 #mg_panel .mg-it.is-new { animation: mg-arrive 0.5s ease-out; }
 
 @keyframes mg-ink {
@@ -333,6 +343,20 @@
 
 #mg_panel .mg-it-me .mg-it-text,
 #mg_panel .mg-it-mine .mg-it-text { color: var(--mg-blue) !important; }
+
+#mg_panel .mg-it-note.mg-it-g .mg-it-text { color: var(--mg-green) !important; }
+#mg_panel .mg-it-note.mg-it-g .mg-it-quote { border-left-color: var(--mg-green); }
+
+/* 两档的开关 */
+#mg_panel .mg-gear {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin: 4px 0 10px;
+}
+#mg_panel .mg-gear .mg-chip { min-height: 32px; padding: 5px 13px; }
+#mg_panel .mg-gear-d { font-size: 12.5px; color: var(--mg-dim) !important; }
 
 #mg_panel .mg-it-quote {
     margin: 2px 0;
@@ -1003,6 +1027,7 @@
 
     #mg_panel .mg-bub.mg-it-me,
     #mg_panel .mg-bub.mg-it-mine { border-left: 2px solid var(--mg-blue); }
+    #mg_panel .mg-bub.mg-it-note.mg-it-g { border-left: 2px solid var(--mg-green); }
 
     #mg_panel .mg-bub + .mg-bub { margin-top: 5px; }
     #mg_panel .mg-bub .mg-it-who { font-size: 11px; }
@@ -1080,8 +1105,16 @@
     transition: background-color 0.9s ease;
 }
 
+/* 讲解档划的：青绿虚线。红线是感想，绿线是注释。 */
+#chat .mes .mg-in-mark.mg-in-ta.mg-in-g {
+    text-decoration-color: #3aa58f !important;
+    -webkit-text-decoration-style: dashed !important;
+    text-decoration-style: dashed !important;
+}
+
 /* 批注摊开着的那条线：垫一层很淡的底色，看得出气泡是哪一句的 */
 #chat .mes .mg-in-mark.is-open { background: rgba(208, 100, 74, 0.14); border-radius: 2px; }
+#chat .mes .mg-in-mark.mg-in-g.is-open { background: rgba(58, 165, 143, 0.16); }
 
 #chat .mes .mg-in-mark.mg-in-ta.mg-in-wait { text-decoration-color: transparent !important; }
 #chat .mes .mg-in-mark.mg-in-me.mg-in-wait { background: transparent; }
@@ -1121,6 +1154,12 @@
     margin-left: 1.6em;
 }
 
+#chat .mes .mg-in-bub.mg-in-g {
+    border-color: rgba(58, 165, 143, 0.42);
+    border-left-color: #3aa58f;
+    background: rgba(58, 165, 143, 0.1);
+}
+
 #chat .mes .mg-in-bub.mg-in-wait { opacity: 0; transform: translateY(6px); }
 
 #chat .mes .mg-in-bub.is-pop { animation: mg-in-pop 0.24s ease-out; }
@@ -1143,6 +1182,7 @@
     letter-spacing: 0.04em;
 }
 #chat .mes .mg-in-bub.mg-in-me .mg-in-who { color: #6e96c8; }
+#chat .mes .mg-in-bub.mg-in-g .mg-in-who { color: #3aa58f; }
 
 #chat .mes .mg-in-q {
     display: block;
@@ -1223,6 +1263,12 @@
 #chat .mes .mg-in-btn.mg-in-go {
     border-color: rgba(208, 100, 74, 0.6);
     color: #d0644a;
+    opacity: 0.9;
+}
+
+#chat .mes .mg-in-btn.mg-in-gl {
+    border-color: rgba(58, 165, 143, 0.6);
+    color: #3aa58f;
     opacity: 0.9;
 }
 

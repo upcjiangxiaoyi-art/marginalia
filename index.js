@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.4.1';
+    var VERSION = '0.5.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -142,6 +142,8 @@
             seen: 0,
             persona: DEFAULT_PERSONA,
             api: { use_tavern: false, url: '', key: '', model: '', max_tokens: 1000, temperature: 0.9, timeout_s: 120 },
+            api_presets: [],     // [{ id, name, url, key, model }]
+            api_preset: '',      // 现在用着哪一套；'' = 下面填的没存成预设
             seg_size: 400,
             auto_note: true,
             marks_max: 3,
@@ -174,12 +176,69 @@
         return target;
     }
 
+    /* ---- 连接预设：地址、密钥、模型存成一套，换一套就切 ---- */
+
+    function presetList(s) {
+        if (!isArray(s.api_presets)) s.api_presets = [];
+        return s.api_presets;
+    }
+
+    function presetOf(s, id) {
+        var list = presetList(s);
+        for (var i = 0; i < list.length; i++) if (list[i] && list[i].id === id) return list[i];
+        return null;
+    }
+
+    /* 用着的那一套，下面三格有没有改过还没存 */
+    function presetDirty(s) {
+        var p = presetOf(s, s.api_preset);
+        return !!p && (trim(p.url) !== trim(s.api.url) || String(p.key || '') !== String(s.api.key || '') || trim(p.model) !== trim(s.api.model));
+    }
+
+    function presetNameGuess(s) {
+        var host = trim(s.api.url).replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+        return (trim(s.api.model) || host || '我的连接').slice(0, 24);
+    }
+
+    /* 把现在填的三格存成一套。同名的直接盖掉那一套。返回那一套。 */
+    function presetSave(s, name) {
+        var list = presetList(s);
+        name = (trim(name) || presetNameGuess(s)).slice(0, 24);
+        var p = null;
+        for (var i = 0; i < list.length; i++) if (list[i] && list[i].name === name) p = list[i];
+        if (!p) { p = { id: uid('p'), name: name }; list.push(p); }
+        p.url = trim(s.api.url); p.key = String(s.api.key || ''); p.model = trim(s.api.model);
+        s.api_preset = p.id;
+        return p;
+    }
+
+    /* 切到某一套：三格换成它的，并且改用自己的连接。'' = 不用预设，三格留着不动。 */
+    function presetApply(s, id) {
+        if (!id) { s.api_preset = ''; return true; }
+        var p = presetOf(s, id);
+        if (!p) return false;
+        s.api.url = p.url || ''; s.api.key = p.key || ''; s.api.model = p.model || '';
+        s.api.use_tavern = false;
+        s.api_preset = p.id;
+        return true;
+    }
+
+    function presetDelete(s, id) {
+        var list = presetList(s);
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].id === id) { list.splice(i, 1); if (s.api_preset === id) s.api_preset = ''; return true; }
+        }
+        return false;
+    }
+
     function settings() {
         var c = ctx();
         var root = c.extensionSettings || (c.extensionSettings = {});
         if (!isObject(root[EXT])) root[EXT] = {};
         var s = fillDefaults(root[EXT], defaultSettings());
         if (OLD_PERSONAS.indexOf(s.persona) >= 0) s.persona = DEFAULT_PERSONA;
+        if (!isArray(s.api_presets)) s.api_presets = [];
+        if (s.api_preset && !presetOf(s, s.api_preset)) s.api_preset = '';
         /* 0.4.1：默认名字从「陪读人」换成「猫猫」。没改过名字的换一次；以后自己填回「陪读人」也不再动 */
         if (!(s.seen >= 41)) {
             if (trim(s.companion) === OLD_NAME) s.companion = DEFAULT_NAME;
@@ -1534,7 +1593,7 @@
         }
         if (drafting) html += '<div class="mg-it-wait">正在划…</div>';
         else if (it.pending && !trim(it.text)) html += '<div class="mg-it-wait">正在写…</div>';
-        if (it.error) html += '<div class="mg-it-err">没写成：' + esc(it.error) + '</div>';
+        if (it.error) html += '<div class="mg-it-err">没写成' + esc(usingLabel()) + '：' + esc(it.error) + '</div>' + switchHtml('data-id="' + esc(it.id) + '"');
         html += '<div class="mg-it-tools">';
         if ((it.kind === 'note' || it.kind === 'ta') && !it.pending) {
             html += '<button type="button" class="mg-tool" data-act="regen" data-id="' + esc(it.id) + '">' + (it.error ? '再试一次' : (it.kind === 'note' ? '重划' : '重写')) + '</button>';
@@ -1584,7 +1643,7 @@
                     (r.closing_pending && !trim(r.closing) ? '<div class="mg-it-wait">正在写…</div>' : '') +
                     '</div>';
             }
-            if (r.closing_error) html += '<div class="mg-it-err">没写成：' + esc(r.closing_error) + '</div>';
+            if (r.closing_error) html += '<div class="mg-it-err">没写成' + esc(usingLabel()) + '：' + esc(r.closing_error) + '</div>' + switchHtml('data-closing="1"');
             if (!r.closing_pending) {
                 html += '<button type="button" class="mg-btn" data-act="closing">' + (trim(r.closing) ? '重写读后感' : esc(taVerb('请')) + ' 写读后感') + '</button>';
             }
@@ -1689,6 +1748,55 @@
         if ($box.length) $box.html(peekHtml());
     }
 
+    /* 报错那行里顺带说一句用的是哪一套 */
+    function usingLabel() {
+        var s = settings();
+        if (s.api.use_tavern) return '（用的是酒馆当前连接）';
+        var p = presetOf(s, s.api_preset);
+        return p ? '（用的是「' + p.name + '」）' : '';
+    }
+
+    /* 没写成的那一条下面：别的几套预设，点一下就切过去再试 */
+    function switchHtml(attr) {
+        var s = settings(), list = presetList(s), html = '';
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i] || (list[i].id === s.api_preset && !s.api.use_tavern)) continue;
+            html += '<button type="button" class="mg-chip" data-act="retry-with" data-preset="' + esc(list[i].id) + '" ' + attr + '>换「' + esc(list[i].name) + '」再试</button>';
+        }
+        return html ? '<div class="mg-switch">' + html + '</div>' : '';
+    }
+
+    var presetNaming = false;
+
+    function presetBarHtml() {
+        var s = settings(), list = presetList(s), cur2 = presetOf(s, s.api_preset), dirty = presetDirty(s);
+        var html = '<label class="mg-field"><span class="mg-field-l">预设</span><select id="mg_preset">';
+        html += '<option value=""' + (cur2 ? '' : ' selected') + '>' + (list.length ? '（没用预设，下面是临时填的）' : '（还没存过预设）') + '</option>';
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i]) continue;
+            html += '<option value="' + esc(list[i].id) + '"' + (cur2 === list[i] ? ' selected' : '') + '>' + esc(list[i].name) + (cur2 === list[i] && dirty ? ' · 改过还没存' : '') + '</option>';
+        }
+        html += '</select><span class="mg-field-h">地址、密钥、模型三格存成一套。这条线不稳的时候，在这儿换一套就切过去；没写成的那一条下面也有「换一套再试」。</span></label>';
+        if (presetNaming) {
+            html += '<div class="mg-row"><input type="text" id="mg_preset_name" maxlength="24" value="' + esc(presetNameGuess(s)) + '" placeholder="给这一套起个名字" autocomplete="off">' +
+                '<button type="button" class="mg-btn mg-primary" data-act="preset-save-new">存</button>' +
+                '<button type="button" class="mg-btn" data-act="preset-cancel">算了</button></div>';
+        } else {
+            html += '<div class="mg-row">';
+            if (cur2 && dirty) html += '<button type="button" class="mg-btn mg-primary" data-act="preset-update">保存到「' + esc(cur2.name) + '」</button>';
+            html += '<button type="button" class="mg-btn" data-act="preset-new">' + (cur2 ? '另存成新预设' : '存成预设') + '</button>';
+            if (cur2) html += '<button type="button" class="mg-link mg-danger" data-act="preset-del">删掉「' + esc(cur2.name) + '」</button>';
+            html += '</div>';
+        }
+        return html;
+    }
+
+    /* 内容没变就不重画：正要点的那颗按钮被换掉的话，那一下就点空了 */
+    function refreshPresetBar() {
+        var $b = $('#mg_preset_bar'), html = presetBarHtml();
+        if ($b.length && $b.data('mgHtml') !== html) $b.html(html).data('mgHtml', html);
+    }
+
     function weighHtml() {
         var w;
         try { w = weighNow(); } catch (e) { return '现在算不出来。'; }
@@ -1726,6 +1834,7 @@
         html += '<div class="mg-sec-d">陪读人用自己的连接，不走你和角色聊天的那条线。</div>';
         html += '<label class="mg-check"><input type="checkbox" data-set="api.use_tavern"' + (a.use_tavern ? ' checked' : '') + '><span>用酒馆当前连接（不流式，省得另填）</span></label>';
         html += '<div class="mg-api' + (a.use_tavern ? ' is-off' : '') + '">';
+        html += '<div class="mg-presets" id="mg_preset_bar">' + presetBarHtml() + '</div>';
         html += field('地址', '<input type="text" data-set="api.url" value="' + esc(a.url) + '" placeholder="https://api.example.com/v1" autocomplete="off" autocapitalize="off" spellcheck="false">');
         html += field('密钥', '<input type="password" data-set="api.key" value="' + esc(a.key) + '" autocomplete="off">', '和酒馆的其它扩展设置一样，明文存在你自己的酒馆设置里。');
         html += field('模型', '<input type="text" data-set="api.model" value="' + esc(a.model) + '" list="mg_models" autocomplete="off" autocapitalize="off" spellcheck="false"><datalist id="mg_models"></datalist>');
@@ -2143,6 +2252,42 @@
             settings().theme = $el.attr('data-v') === 'night' ? 'night' : 'paper';
             saveSettings(); applyLook(); render();
         },
+        'preset-new': function () {
+            presetNaming = true; refreshPresetBar();
+            var el = document.getElementById('mg_preset_name');
+            if (el) { el.focus(); el.select(); }
+        },
+        'preset-cancel': function () { presetNaming = false; refreshPresetBar(); },
+        'preset-save-new': function () {
+            var s = settings();
+            if (!trim(s.api.url)) return void toast('先把地址填上再存。', 'warning');
+            var p = presetSave(s, $('#mg_preset_name').val());
+            presetNaming = false; saveSettings(); refreshPresetBar();
+            toast('存成「' + p.name + '」了。', 'success');
+        },
+        'preset-update': function () {
+            var s = settings(), p = presetOf(s, s.api_preset);
+            if (!p) return;
+            p.url = trim(s.api.url); p.key = String(s.api.key || ''); p.model = trim(s.api.model);
+            saveSettings(); refreshPresetBar();
+            toast('「' + p.name + '」更新了。', 'success');
+        },
+        'preset-del': function ($el) {
+            var s = settings(), p = presetOf(s, s.api_preset);
+            if (!p) return;
+            if ($el.attr('data-sure') !== '1') { $el.attr('data-sure', '1').text('再点一下，真的删掉「' + p.name + '」'); return; }
+            presetDelete(s, p.id); saveSettings(); refreshPresetBar();
+            toast('删掉了。下面三格里的还留着。');
+        },
+        'retry-with': function ($el) {
+            var s = settings(), p = presetOf(s, $el.attr('data-preset'));
+            if (!p || !cur) return;
+            presetApply(s, p.id); saveSettings();
+            toast('换成「' + p.name + '」了。');
+            if ($el.attr('data-closing')) return void requestClosing(cur);
+            var it = findItem(cur, $el.attr('data-id'));
+            if (it) regen(cur, it); else render();
+        },
         'persona-reset': function () { settings().persona = DEFAULT_PERSONA; saveSettings(); render(); },
         models: function () {
             var $m = $('#mg_conn_msg').text('正在拉…').removeClass('is-ok is-bad');
@@ -2189,6 +2334,21 @@
             if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ACTIONS.send(); }
         });
 
+        $p.on('change', '#mg_preset', function () {
+            var s = settings(), id = $(this).val();
+            if (presetDirty(s) && id !== s.api_preset) toast('「' + presetOf(s, s.api_preset).name + '」里改过的没存，已经换走了。', 'warning');
+            presetApply(s, id); saveSettings();
+            presetNaming = false;
+            render();
+        });
+
+        /* 三格一边打字一边记下，「改过还没存」当场就显示出来。
+         * 等到手指离开输入框才显示的话，预设那一栏会在你点「保存」的那一下重画，那一下就点空了。 */
+        $p.on('input', '[data-set="api.url"], [data-set="api.key"], [data-set="api.model"]', function () {
+            setPath(settings(), $(this).attr('data-set'), $(this).val());
+            refreshPresetBar();
+        });
+
         $p.on('change', '[data-set]', function () {
             var $el = $(this), path = $el.attr('data-set'), s = settings(), v;
             if ($el.is(':checkbox')) v = $el.prop('checked');
@@ -2204,6 +2364,7 @@
             if (path === 'font_size') applyLook();
             if (path === 'show_button') syncMesButtons();
             if (path === 'api.use_tavern') render();
+            if (path === 'api.url' || path === 'api.key' || path === 'api.model') refreshPresetBar();
             if (path === 'body_tag' || path === 'drop_tags' || path === 'drop_code' || path === 'summary_tags') renderPeek();
             if (/^(lore_|recap_|summary_|prior_|read_)/.test(path)) {
                 refreshWeigh();
@@ -2339,6 +2500,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
+            presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
             summaryTagNames: summaryTagNames, summaryOf: summaryOf, buildRecap: buildRecap, pickLoreEntries: pickLoreEntries, buildLore: buildLore,
             locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,

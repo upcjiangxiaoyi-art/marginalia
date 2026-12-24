@@ -716,6 +716,24 @@
 
 #mg_panel select option { color: #222; background: #fff; }
 
+/* 连接预设 */
+#mg_panel .mg-presets {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px dashed var(--mg-line);
+}
+
+#mg_panel .mg-presets .mg-row input[type="text"] { flex: 1 1 140px; min-width: 0; width: auto; }
+
+#mg_panel .mg-switch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
 /* 「翻一页大约发多少字」 */
 #mg_panel .mg-weigh {
     padding: 10px 12px;

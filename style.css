@@ -559,7 +559,8 @@
 #mg_panel textarea,
 #mg_panel input[type="text"],
 #mg_panel input[type="password"],
-#mg_panel input[type="number"] {
+#mg_panel input[type="number"],
+#mg_panel select {
     width: 100%;
     margin: 0;
     padding: 9px 12px;
@@ -702,6 +703,32 @@
     line-height: 1.7;
     color: var(--mg-dim) !important;
 }
+
+#mg_panel select {
+    height: auto;
+    min-height: 42px;
+    padding-right: 30px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--mg-dim) 50%), linear-gradient(135deg, var(--mg-dim) 50%, transparent 50%) !important;
+    background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50% !important;
+    background-size: 5px 5px, 5px 5px !important;
+    background-repeat: no-repeat !important;
+}
+
+#mg_panel select option { color: #222; background: #fff; }
+
+/* 「翻一页大约发多少字」 */
+#mg_panel .mg-weigh {
+    padding: 10px 12px;
+    border: 1px dashed var(--mg-line);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+#mg_panel .mg-weigh-n { font-size: 13.5px; line-height: 1.7; }
+#mg_panel .mg-weigh-b { color: var(--mg-red) !important; font-weight: 600; }
+#mg_panel .mg-weigh-d { font-size: 12px; line-height: 1.6; color: var(--mg-dim) !important; }
 
 #mg_panel .mg-field {
     display: flex;

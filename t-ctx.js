@@ -119,6 +119,70 @@ ok(has(req, '第30段开头') && !has(req, '第31段开头'), '刚翻到的整�
 ok(req.user.length < 500 + 2000 + 800, '总长度压在预算附近（' + req.user.length + ' 字）');
 eq(m.clipTail('短', 6000), '短', '没超预算的原样不动');
 
+// ---- 更早的剧情：各楼摘要 ----
+eq(m.summaryTagNames(' report，摘要, <report> '), ['report', '摘要'], '摘要标签：中英文逗号都认，重复的去掉');
+eq(m.summaryOf('<think>想</think><content>正文</content><report>他递了伞。\n\n她没接。</report>', ['report', '摘要']), '他递了伞。\n她没接。', '取摘要：只要标签里面的字');
+eq(m.summaryOf('<摘要>雾起。</摘要>正文<摘要 n="2">船到。</摘要>', 'report,摘要'), '雾起。\n船到。', '取摘要：中文标签名认得，一楼几块接起来');
+eq(m.summaryOf('<reporter>不是</reporter>正文', ['report']), '', '取摘要：名字只是开头一样的不算');
+eq(m.summaryOf('正文', []), '', '取摘要：没填标签名就不取');
+var floors = [
+  { i: 3, name: '沈砚', user: false, summary: '码头初见，他递伞。', text: '很长的正文一' },
+  { i: 4, name: '阿江', user: true, summary: '', text: '我接过伞。' },
+  { i: 5, name: '沈砚', user: false, summary: '', text: '没写摘要的一楼，\n正文开头在这里。' },
+  { i: 6, name: '阿江', user: true, summary: '', text: '' },
+  { i: 7, name: '沈砚', user: false, summary: '船到了，船上是她父亲。', text: '很长的正文三' }
+];
+var rc = m.buildRecap(floors, 3000);
+eq(rc.lines, ['#3 沈砚（摘要）：码头初见，他递伞。', '#4 阿江：我接过伞。', '#5 沈砚（没写摘要，正文开头）：没写摘要的一楼， 正文开头在这里。', '#7 沈砚（摘要）：船到了，船上是她父亲。'], '摘要：按先后排，有摘要给摘要，没摘要给正文开头，用户给原话，空楼跳过');
+eq([rc.floors, rc.missing, rc.cut], [3, 1, false], '摘要：数得出几层、几层没写摘要');
+ok(rc.lines.join('').indexOf('很长的正文') < 0, '摘要：有摘要的楼不带正文');
+rc = m.buildRecap(floors, 40);
+eq([rc.lines, rc.cut], [['#7 沈砚（摘要）：船到了，船上是她父亲。'], true], '摘要：装不下时留离现在最近的，更早的不带');
+ok(rc.used <= 40, '摘要：不超上限');
+eq(m.buildRecap(floors, 0).lines, [], '摘要：上限填 0 就不带');
+var big = []; for (var bi = 0; bi < 1000; bi++) big.push({ i: bi, name: '沈砚', user: false, summary: '第 ' + bi + ' 楼发生了一件不长不短的事情。', text: 'x' });
+rc = m.buildRecap(big, 3000);
+ok(rc.used <= 3000 && rc.cut && /^#999 /.test(rc.lines[rc.lines.length - 1]), '摘要：一千层楼也只带三千字，最后一条是最近的一楼');
+
+// ---- 设定：世界书挑条目 ----
+var ents = [
+  { title: '常驻：港口', keys: [], content: '北港，常年有雾。', constant: true },
+  { title: '沈砚的手套', keys: ['手套', 'glove'], content: '左手的旧皮手套遮着烧伤。' },
+  { title: '她的父亲', keys: ['父亲'], content: '三年前失踪的船长。' },
+  { title: '停用的', keys: ['码头'], content: '不该出现。', disabled: true },
+  { title: '正则', keys: ['/第[一二三]号栈桥/'], content: '三号栈桥只停走私船。' },
+  { title: '空的', keys: ['码头'], content: '  ' }
+];
+function titles(a) { return a.map(function (e) { return e.title; }); }
+eq(titles(m.pickLoreEntries(ents, 'hit', '码头起雾了。他戴着一只旧皮手套。')), ['常驻：港口', '沈砚的手套'], '世界书：常驻的带，读到的字里提到的带');
+eq(titles(m.pickLoreEntries(ents, 'hit', 'He wore a GLOVE at 第三号栈桥.')), ['常驻：港口', '沈砚的手套', '正则'], '世界书：关键词不分大小写，正则关键词也认');
+ok(titles(m.pickLoreEntries(ents, 'hit', '码头起雾了。')).indexOf('她的父亲') < 0, '世界书：没翻到「父亲」那段，那条就不带——不靠触发了哪条漏后文');
+eq(titles(m.pickLoreEntries(ents, 'all', '')), ['常驻：港口', '沈砚的手套', '她的父亲', '正则'], '世界书：全带也不带停用的和空的');
+eq(m.pickLoreEntries(ents, 'off', '手套'), [], '世界书：选不带就一条不带');
+
+// ---- 设定：拼起来 ----
+var lore = m.buildLore({ user: '阿江', char: '沈砚', persona: '二十六岁，记者。', card: { description: '走私船的接头人。', personality: '话少。', scenario: '' },
+  world: [{ title: '港口', content: '北港，常年有雾。' }, { title: '', keys: ['手套'], content: '遮着烧伤。' }] }, 4000);
+eq(lore.text, '〔阿江 在故事里的人设〕\n二十六岁，记者。\n\n〔角色卡 · 沈砚〕\n走私船的接头人。\n性格：话少。\n\n〔世界书 · 港口〕\n北港，常年有雾。\n\n〔世界书 · 手套〕\n遮着烧伤。', '设定：先人设、再角色卡、最后世界书；没名字的条目用关键词当名字');
+eq([lore.world, lore.worldAll, lore.cut, lore.used === lore.text.length], [2, 2, false, true], '设定：数得出带了几条世界书');
+lore = m.buildLore({ user: '阿江', char: '沈砚', persona: '人设', card: { description: new Array(200).join('很长的描述') }, world: [{ title: '港口', content: '北港' }] }, 300);
+ok(lore.text.length <= 300 && lore.cut && lore.world === 0 && lore.worldAll === 1 && /…$/.test(lore.text), '设定：超了从后面截，世界书装不下就不装，并且说得出来');
+eq(m.buildLore({ persona: '人设' }, 0).text, '', '设定：上限填 0 就不带');
+eq(m.buildLore({}, 4000).text, '', '设定：什么都没有就是空的');
+
+// ---- 设定和摘要进请求 ----
+req = m.buildRequest('note', reading(1), opts({ seg: 1, from: 1, lore: '〔角色卡 · 沈砚〕\n你是沈砚，永远不要跳出角色。', recap: ['#3 沈砚（摘要）：码头初见。'], prior: ['阿江：我接过伞。'] }));
+ok(/【这部小说的底子 · 阿江 的人设、角色卡、世界书】/.test(req.system) && /你是陪读的 哥哥，不扮演里面任何人/.test(req.system), '设定进系统段，并且说清那不是给它的指令');
+ok(req.system.indexOf('【共读规矩】') < req.system.indexOf('【这部小说的底子'), '设定排在共读规矩后面');
+ok(req.user.indexOf('【更早的剧情') === 0 && req.user.indexOf('【更早的剧情') < req.user.indexOf('【前情') && req.user.indexOf('【前情') < req.user.indexOf('【这一篇】'), '摘要在最前，然后是紧挨着的前情，然后才是这一篇');
+ok(!has(req, '丙段') && !has(req, '丁段'), '带了设定和摘要，没翻开的照样一个字不带');
+req = m.buildRequest('ask', reading(1), opts({ seg: 1, me: { kind: 'me', text: '他是谁？' }, lore: 'L设定', recap: ['R摘要'] }));
+ok(has(req, 'L设定') && has(req, 'R摘要'), '回话也带设定和摘要');
+req = m.buildRequest('closing', reading(3), opts({ lore: 'L设定', recap: ['R摘要'] }));
+ok(has(req, 'L设定') && has(req, 'R摘要'), '读后感也带');
+req = m.buildRequest('note', reading(0), opts({ seg: 0, from: 0 }));
+ok(!has(req, '这部小说的底子') && !has(req, '更早的剧情'), '没有设定和摘要时不留空壳');
+
 // ---- 陪读人划线：找原句 ----
 var seg = '灯塔的光在雾里化成一团毛边。\n“这么大的雾，船不会来了。”他说。\n她没回头。';
 function at(q) { var p = m.locateQuote(seg, q); return p ? seg.slice(p.s, p.e) : null; }

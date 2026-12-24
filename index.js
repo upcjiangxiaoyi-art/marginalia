@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.6.0';
+    var VERSION = '0.7.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -113,7 +113,7 @@
 
     /* 划线的交货格式。解析器靠它认哪句是原文、哪句是评语，所以由代码追加，不进编辑框。 */
     function noteFormat(max) {
-        max = clamp(parseInt(max, 10) || 3, 1, 6);
+        max = clamp(parseInt(max, 10) || 3, 1, 8);
         return '【怎么交】每处占一行：先用「」把原文里那一小句照抄下来，紧跟着写你的话。例如：\n' +
             '「照抄原文的一小句」你想说的话\n' +
             '引的那句必须出自「刚翻到的这段」，一字不差，不超过 30 个字，不要用省略号缩写。' +
@@ -147,6 +147,7 @@
             seg_size: 400,
             auto_note: true,
             marks_max: 3,
+            inplace_chip: true,   // 最新一篇回复下面放一颗「共读这篇」
             prior_floors: 2,
             read_budget: 6000,
             summary_tags: 'report,摘要',
@@ -705,7 +706,7 @@
         }
 
         u.push(fillMacros(promptFor(kind, s), names));
-        if (kind === 'note') u.push(noteFormat(s.marks_max));
+        if (kind === 'note') u.push(noteFormat(o.max || s.marks_max));
         return { system: sys.join('\n\n'), user: u.join('\n\n') };
     }
 
@@ -774,7 +775,7 @@
     /* 把陪读人交上来的几行拆成划线。每行「原句」+ 评语；原句得在 from..to 这几段里找得到才算划线。
      * 返回 { marks:[{seg,s,e,quote,text}], plain }。一条划线都没拆出来时，plain 是整段话（当普通批注用）。 */
     function parseMarks(raw, segs, from, to, max) {
-        max = clamp(parseInt(max, 10) || 3, 1, 6);
+        max = clamp(parseInt(max, 10) || 3, 1, 8);
         var lines = String(raw == null ? '' : raw).split(/\n+/), marks = [], plain = [];
         for (var li = 0; li < lines.length; li++) {
             var line = trim(lines[li]).replace(/^(?:[-*·•]|\d+[.、)）])\s*/, '');
@@ -820,6 +821,55 @@
 
     /* 把划线范围画进正文。一个自然段一个块，块上记着它在段内的起始偏移——
      * 选区换算偏移量靠的就是「块的偏移 + 块内纯文字长度」，所以块里只许有文字和 <mark>。 */
+    /* ---- 原文共读用的：在酒馆画好的那一楼里找一句话 ----
+     * 酒馆把 *斜体* 画成斜体、把引号包上颜色，页面上的字和原文差着空白和这些记号。
+     * 两边都去掉空白、markdown 记号，弯引号当直引号，再比。 */
+    var LOOSE_SKIP = /[\s*_~`#>]/;
+    function looseChar(ch) {
+        if (LOOSE_SKIP.test(ch)) return '';
+        if (ch === '“' || ch === '”' || ch === '„' || ch === '＂') return '"';
+        if (ch === '‘' || ch === '’' || ch === '＇') return "'";
+        return ch;
+    }
+    function looseOf(text) {
+        var out = '';
+        text = String(text == null ? '' : text);
+        for (var i = 0; i < text.length; i++) out += looseChar(text.charAt(i));
+        return out;
+    }
+    /* flat：页面上的字这样处理后连成的一串。
+     * 同一句话出现好几次的（思考块里提过一遍、摘要里又提一遍）：先看前面紧挨着的字对不对得上（before），
+     * 对得上的字数一样多，再挑离 hint（0–1，这句话在全文里大概的位置）最近的。 */
+    function findLoose(flat, quote, hint, before) {
+        var q = looseOf(quote);
+        if (q.length < 2) return null;
+        var b = looseOf(before || '');
+        var want = Math.round(clamp(hint || 0, 0, 1) * flat.length), best = -1, bestK = -1, at = flat.indexOf(q);
+        while (at >= 0) {
+            var k = 0;
+            while (k < b.length && k < at && flat.charAt(at - 1 - k) === b.charAt(b.length - 1 - k)) k++;
+            if (best < 0 || k > bestK || (k === bestK && Math.abs(at - want) < Math.abs(best - want))) { best = at; bestK = k; }
+            at = flat.indexOf(q, at + 1);
+        }
+        return best < 0 ? null : { at: best, len: q.length };
+    }
+    /* 这句话在正文里前面紧挨着的十几个字 */
+    function beforeOf(r, it) {
+        var seg = r.segs[it.seg] || '';
+        var pre = (it.seg > 0 ? r.segs[it.seg - 1] : '') + seg.slice(0, typeof it.s === 'number' ? it.s : 0);
+        return looseOf(pre).slice(-16);
+    }
+    function hintOf(r, it) {
+        var before = 0, total = 0;
+        for (var k = 0; k < r.segs.length; k++) {
+            var n = looseOf(r.segs[k]).length;
+            if (k < it.seg) before += n;
+            total += n;
+        }
+        if (typeof it.s === 'number' && r.segs[it.seg]) before += looseOf(r.segs[it.seg].slice(0, it.s)).length;
+        return total ? before / total : 0;
+    }
+
     /* 一条批注钉在正文的哪儿：自己带着划线的，钉在划线末尾；回话钉在它回的那句话的划线末尾。
      * 只划线没写字的、没有划线的，不钉（返回 null），照旧排在这一段后面。 */
     function anchorOf(r, it) {
@@ -1397,7 +1447,7 @@
     function settleNote(r, item, text) {
         var to = item.to == null ? item.seg : item.to;
         var from = item.from == null ? to : item.from;
-        var got = parseMarks(text, r.segs, from, to, settings().marks_max);
+        var got = parseMarks(text, r.segs, from, to, item.max || settings().marks_max);
         var at = r.items.indexOf(item);
         if (at < 0) return;
         if (!got.marks.length) {
@@ -1410,7 +1460,7 @@
             var m = got.marks[i];
             made.push({
                 id: uid('n'), seg: m.seg, kind: 'note', text: m.text, quote: m.quote, s: m.s, e: m.e,
-                from: from, to: to, batch: item.batch, at: nowIso()
+                from: from, to: to, max: item.max, batch: item.batch, at: nowIso()
             });
             freshIds.push(made[i].id);
         }
@@ -1418,9 +1468,11 @@
     }
 
     function requestNote(r, seg, from) {
-        var item = { id: uid('n'), seg: seg, kind: 'note', text: '', from: from, to: seg, batch: uid('b'), at: nowIso() };
+        /* 一口气读好几段的，能划的处数跟着多（每段的份额 × 段数，最多 8 处） */
+        var max = clamp((parseInt(settings().marks_max, 10) || 3) * (seg - from + 1), 1, 8);
+        var item = { id: uid('n'), seg: seg, kind: 'note', text: '', from: from, to: seg, max: max, batch: uid('b'), at: nowIso() };
         r.items.push(item);
-        writeInto(r, item, 'note', function () { return { seg: seg, from: from, skip: item.id }; }, function (text) { settleNote(r, item, text); });
+        writeInto(r, item, 'note', function () { return { seg: seg, from: from, skip: item.id, max: item.max }; }, function (text) { settleNote(r, item, text); });
         return item;
     }
 
@@ -1456,7 +1508,7 @@
             }
             if (item.to != null) item.seg = item.to;
             delete item.quote; delete item.s; delete item.e;
-            writeInto(r, item, 'note', function () { return { seg: item.seg, from: item.from == null ? item.seg : item.from, skip: item.id }; }, function (text) { settleNote(r, item, text); });
+            writeInto(r, item, 'note', function () { return { seg: item.seg, from: item.from == null ? item.seg : item.from, skip: item.id, max: item.max }; }, function (text) { settleNote(r, item, text); });
         } else if (item.kind === 'ta') {
             var me = findItem(r, item.re);
             writeInto(r, item, 'ask', function () { return { seg: item.seg, me: me, skip: item.id }; });
@@ -1510,15 +1562,16 @@
         scrollToSeg(from);
     }
 
-    function openMessage(mesId) {
+    /* 这一楼对应的那一篇：读过就拿出来，没读过就新开一篇。不碰面板。 */
+    function ensureReading(mesId) {
         var c = ctx();
         var chat = c.chat || [];
         var msg = chat[mesId];
-        if (!msg) { toast('没找到这一楼。', 'warning'); return; }
+        if (!msg) { toast('没找到这一楼。', 'warning'); return null; }
         var text = bodyOf(msg);
-        if (!text) { toast('这一楼洗完没有正文可读（可能全是状态栏或思考块）。', 'warning'); return; }
+        if (!text) { toast('这一楼洗完没有正文可读（可能全是状态栏或思考块）。', 'warning'); return null; }
         var book = getBook(true);
-        if (!book) { toast('先打开一个聊天。', 'warning'); return; }
+        if (!book) { toast('先打开一个聊天。', 'warning'); return null; }
         var key = textKey(text), r = null, i;
         for (i = 0; i < book.readings.length; i++) if (book.readings[i].key === key) r = book.readings[i];
         var fresh = !r;
@@ -1533,12 +1586,19 @@
         } else {
             r.mes = mesId;   // 楼层号可能因为删楼变了，跟着现场走
         }
+        return { r: r, fresh: fresh };
+    }
+
+    function openMessage(mesId) {
+        var got = ensureReading(mesId);
+        if (!got) return;
+        var r = got.r;
         cur = r;
         focusSeg = r.cursor;
         quote = null;
         tab = 'read';
         showPanel();
-        if (fresh && settings().auto_note) requestNote(r, 0, 0);
+        if (got.fresh && settings().auto_note) requestNote(r, 0, 0);
         render();
         scrollToSeg(r.cursor);
     }
@@ -1930,6 +1990,7 @@
         html += '<div class="mg-sec"><div class="mg-sec-t">怎么读</div>';
         html += field('每段大约多少字', '<input type="number" inputmode="numeric" data-set="seg_size" value="' + esc(s.seg_size) + '" min="80" max="4000" step="20">', '只影响之后新摊开的篇目，读到一半的不重切。');
         html += '<label class="mg-check"><input type="checkbox" data-set="auto_note"' + (s.auto_note ? ' checked' : '') + '><span>每翻一段，陪读人自己把喜欢的地方划出来</span></label>';
+        html += '<label class="mg-check"><input type="checkbox" data-set="inplace_chip"' + (s.inplace_chip ? ' checked' : '') + '><span>最新一篇回复下面放一颗「共读这篇」（点了才读，就在原文那一楼上划）</span></label>';
         html += field('每段最多划几处', '<input type="number" inputmode="numeric" data-set="marks_max" value="' + esc(s.marks_max) + '" min="1" max="6">');
         html += field('已读正文最多带多少字', '<input type="number" inputmode="numeric" data-set="read_budget" value="' + esc(s.read_budget) + '" min="500" max="60000" step="500">', '这一篇里已经翻开的部分。超过时只带离现在最近的。');
         html += '</div>';
@@ -2022,6 +2083,7 @@
     }
 
     function render() {
+        paintSoon();
         if (!HAS_DOM || !document.getElementById(PANEL_ID)) return;
         var $p = $('#' + PANEL_ID), $b = $('#mg_body');
         var keepScroll = $b.scrollTop();
@@ -2478,6 +2540,7 @@
             if (path === 'font_size') applyLook();
             if (path === 'show_button') syncMesButtons();
             if (path === 'api.use_tavern') render();
+            if (path === 'inplace_chip' || path === 'companion') paintSoon(0);
             if (path === 'api.url' || path === 'api.key' || path === 'api.model') refreshPresetBar();
             if (path === 'body_tag' || path === 'drop_tags' || path === 'drop_code' || path === 'summary_tags') renderPeek();
             if (/^(lore_|recap_|summary_|prior_|read_)/.test(path)) {
@@ -2506,21 +2569,449 @@
     }
 
     /* ================================================================
+     * 9½. 原文共读：把划线和气泡画在酒馆聊天页那一楼上
+     *
+     * 只动画面，不动聊天数据——聊天文件里、发给主模型的上下文里，都没有这些。
+     * 酒馆一重画那一楼（刷新、编辑、换回复），画上去的就没了，所以盯着 #chat，没了就再画。
+     * 点了「共读这篇」才动；不点，这一楼什么都不加。
+     * ================================================================ */
+
+    var inp = { timer: 0, mo: null, io: null, generating: false, genAt: 0, revealed: {}, keys: (typeof WeakMap === 'function' ? new WeakMap() : null) };
+
+    /* 主模型正在写回复：这时候那一楼在不停重画，不去碰它。以酒馆自己挂在 body 上的记号为准，事件只管开头那几秒。 */
+    function isGenerating() {
+        try { if (document.body.dataset.generating === 'true') return true; } catch (e) { }
+        return inp.generating && Date.now() - inp.genAt < 4000;
+    }
+    var INP_SKIP = 'script,style,iframe,pre,code,details,summary,textarea,button,select,.mg-in-bub,.mg-in-bar';
+
+    function keyOfMsg(msg) {
+        var raw = rawOf(msg), conf = inp.conf || confSig(), hit = inp.keys && inp.keys.get(msg);
+        if (hit && hit.raw === raw && hit.conf === conf) return hit.key;
+        var text = bodyOf(msg), key = text ? textKey(text) : '';
+        if (inp.keys) inp.keys.set(msg, { raw: raw, conf: conf, key: key });
+        return key;
+    }
+    function confSig() { var s = settings(); return s.body_tag + '|' + s.drop_tags + '|' + s.drop_code + '|' + s.summary_tags; }
+
+    function readingOfMsg(msg) {
+        var book = getBook(false);
+        if (!book || !book.readings.length) return null;
+        var key = keyOfMsg(msg);
+        if (!key) return null;
+        for (var i = 0; i < book.readings.length; i++) if (book.readings[i].key === key) return book.readings[i];
+        return null;
+    }
+
+    function notePending(r) { for (var i = 0; i < r.items.length; i++) if (r.items[i].kind === 'note' && r.items[i].pending) return r.items[i]; return null; }
+    function noteFailed(r) { for (var i = 0; i < r.items.length; i++) if (r.items[i].kind === 'note' && r.items[i].error) return r.items[i]; return null; }
+    function noteCount(r) { var n = 0; for (var i = 0; i < r.items.length; i++) if (r.items[i].kind === 'note' && r.items[i].quote && !r.items[i].pending) n++; return n; }
+    function hasNote(r) { for (var i = 0; i < r.items.length; i++) if (r.items[i].kind === 'note') return true; return false; }
+
+    /* 「共读这篇」：整篇一口气读完，只发一次。读过一半的，接着读剩下的；读完过的，直接把批注摆出来，不再发。 */
+    function inplaceStart(mesId) {
+        var got = ensureReading(mesId);
+        if (!got) return;
+        var r = got.r, last = r.segs.length - 1;
+        r.inplace = true;
+        if (!notePending(r)) {
+            if (!hasNote(r)) { r.cursor = last; requestNote(r, last, 0); }
+            else if (r.cursor < last) { var from = r.cursor + 1; r.cursor = last; requestNote(r, last, from); }
+        }
+        touch(r);
+        render();
+        paintSoon(0);
+    }
+
+    function paintSoon(ms) {
+        if (!HAS_DOM) return;
+        clearTimeout(inp.timer);
+        inp.timer = setTimeout(function () { try { paintAll(); } catch (e) { try { console.warn('[页边] 原文共读没画上：', e); } catch (e2) { } } }, ms == null ? 120 : ms);
+    }
+
+    function isInline(el) {
+        if (!el || el.nodeType !== 1) return true;
+        var d = '';
+        try { d = window.getComputedStyle(el).display || ''; } catch (e) { }
+        return d.indexOf('inline') === 0 || d === 'contents' || d === 'ruby';
+    }
+
+    /* 页面上的字连成一串（去空白、去记号），记下每个字在哪个文字节点的第几位 */
+    function flatOf(root) {
+        var flat = '', map = [];
+        var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        while (w.nextNode()) {
+            var n = w.currentNode, par = n.parentElement;
+            if (!par || par.closest(INP_SKIP)) continue;
+            var t = n.nodeValue;
+            for (var i = 0; i < t.length; i++) {
+                var ch = looseChar(t.charAt(i));
+                if (ch) { flat += ch; map.push(n, i); }
+            }
+        }
+        return { flat: flat, map: map };
+    }
+
+    /* 把一段字包上记号。跨着斜体、引号的，每个文字节点里各包一截，不拆别人的标签。 */
+    function wrapRange(root, sn, so, en, eo, cls, id) {
+        var parts = [], w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null), inside = false;
+        while (w.nextNode()) {
+            var t = w.currentNode;
+            if (t === sn) inside = true;
+            if (inside && !(t.parentElement && t.parentElement.closest(INP_SKIP))) {
+                var a = t === sn ? so : 0, b = t === en ? eo + 1 : t.nodeValue.length;
+                if (b > a && trim(t.nodeValue.slice(a, b))) parts.push([t, a, b]);
+            }
+            if (t === en) break;
+        }
+        var spans = [];
+        for (var i = parts.length - 1; i >= 0; i--) {
+            try {
+                var rg = document.createRange();
+                rg.setStart(parts[i][0], parts[i][1]);
+                rg.setEnd(parts[i][0], parts[i][2]);
+                var sp = document.createElement('span');
+                sp.className = 'mg-in-mark ' + cls;
+                sp.setAttribute('data-mg', id);
+                rg.surroundContents(sp);
+                spans.unshift(sp);
+            } catch (e) { }
+        }
+        return spans;
+    }
+
+    /* 气泡放在那句话所在的那一行／那一段后面 */
+    function placeAfter(root, anchor, bub) {
+        var n = anchor;
+        while (n.parentNode && n.parentNode !== root && isInline(n.parentNode)) n = n.parentNode;
+        var box = n.parentNode || root;
+        function after(ref) {
+            while (ref.nextSibling && ref.nextSibling.nodeType === 1 && ref.nextSibling.classList.contains('mg-in-bub')) ref = ref.nextSibling;
+            ref.parentNode.insertBefore(bub, ref.nextSibling);
+        }
+        for (var k = n.nextSibling; k; k = k.nextSibling) {
+            if (k.nodeType !== 1 || k.classList.contains('mg-in-bub')) continue;
+            if (k.tagName === 'BR') return void after(k);
+            if (!isInline(k)) return void k.parentNode.insertBefore(bub, k);
+        }
+        if (box !== root && root.contains(box)) after(box);
+        else root.appendChild(bub);
+    }
+
+    function inBubble(it, nm, showQuote) {
+        var mine = !(it.kind === 'note' || it.kind === 'ta');
+        var d = document.createElement('div');
+        d.className = 'mg-in-bub ' + (mine ? 'mg-in-me' : 'mg-in-ta');
+        d.setAttribute('data-mg', it.id);
+        var html = '<button type="button" class="mg-in-x" data-mgact="shut" aria-label="收起这一条">×</button>';
+        html += '<span class="mg-in-who">' + esc(mine ? nm.user : nm.companion) + '</span>';
+        if (showQuote && it.quote) html += '<span class="mg-in-q">' + esc(clip(it.quote, 40)) + '</span>';
+        if (trim(it.text)) html += '<span class="mg-in-say">' + esc(it.text) + '</span>';
+        else if (it.pending) html += '<span class="mg-in-say mg-in-dim">正在写…</span>';
+        if (it.error) html += '<span class="mg-in-say mg-in-dim">没写成，去页边里再试。</span>';
+        d.innerHTML = html;
+        return d;
+    }
+
+    function unpaint(textEl) {
+        var bubs = textEl.querySelectorAll('.mg-in-bub'), i;
+        for (i = 0; i < bubs.length; i++) bubs[i].parentNode.removeChild(bubs[i]);
+        var marks = textEl.querySelectorAll('.mg-in-mark'), touched = [];
+        for (i = 0; i < marks.length; i++) {
+            var sp = marks[i], par = sp.parentNode;
+            while (sp.firstChild) par.insertBefore(sp.firstChild, sp);
+            par.removeChild(sp);
+            if (touched.indexOf(par) < 0) touched.push(par);
+        }
+        for (i = 0; i < touched.length; i++) { try { touched[i].normalize(); } catch (e) { } }
+    }
+
+    /* 往一楼的正文里画。返回 { n: 画了几样, tail: 没处可钉、要排在楼下面的那些 }。 */
+    function drawInto(root, r, nm) {
+        var fm = flatOf(root), hits = {}, list = [], i, it;
+        for (i = 0; i < r.items.length; i++) {
+            it = r.items[i];
+            if (it.pending && it.kind === 'note') continue;
+            if (typeof it.s !== 'number' || !it.quote) continue;
+            var hit = findLoose(fm.flat, it.quote, hintOf(r, it), beforeOf(r, it));
+            if (!hit) continue;
+            hits[it.id] = { it: it, a: hit.at, b: hit.at + hit.len - 1, anchor: fm.map[(hit.at + hit.len - 1) * 2], spans: [] };
+            list.push(hits[it.id]);
+        }
+        /* 划线：互相压着的只留前一条的线；从后往前包，前面记下的位置才不会被包乱 */
+        list.sort(function (x, y) { return x.a - y.a; });
+        var keep = [], end = -1;
+        for (i = 0; i < list.length; i++) if (list[i].a > end) { keep.push(list[i]); end = list[i].b; }
+        for (i = keep.length - 1; i >= 0; i--) {
+            var h = keep[i];
+            h.spans = wrapRange(root, fm.map[h.a * 2], fm.map[h.a * 2 + 1], fm.map[h.b * 2], fm.map[h.b * 2 + 1], h.it.kind === 'note' ? 'mg-in-ta' : 'mg-in-me', h.it.id);
+        }
+        /* 气泡 */
+        var pinned = [], tail = [], n = 0;
+        for (i = 0; i < r.items.length; i++) {
+            it = r.items[i];
+            if (it.kind === 'hl' || it.shut) continue;
+            if (it.pending && it.kind === 'note') continue;
+            if (it.error && it.kind === 'note') continue;
+            if (!trim(it.text) && !it.pending && !it.error) continue;
+            var host = hits[it.id] || (it.kind === 'ta' && it.re ? hits[it.re] : null);
+            if (host) pinned.push({ it: it, at: host.b, n: i, host: host });
+            else tail.push(it);
+        }
+        pinned.sort(function (x, y) { return x.at - y.at || x.n - y.n; });
+        for (i = 0; i < pinned.length; i++) {
+            var hh = pinned[i].host;
+            placeAfter(root, hh.spans.length ? hh.spans[hh.spans.length - 1] : hh.anchor, inBubble(pinned[i].it, nm, false));
+        }
+        n = root.querySelectorAll('[data-mg]').length;
+        return { n: n, tail: tail };
+    }
+
+    /* 滑到哪儿，哪儿的批注才冒出来 */
+    function watchReveal(mesEl) {
+        var els = mesEl.querySelectorAll('.mg-in-bub, .mg-in-mark'), i, id;
+        if (typeof IntersectionObserver !== 'function') return;
+        if (!inp.io) {
+            inp.io = new IntersectionObserver(function (entries) {
+                for (var k = 0; k < entries.length; k++) {
+                    if (!entries[k].isIntersecting) continue;
+                    var el = entries[k].target, mid = el.getAttribute('data-mg');
+                    inp.revealed[mid] = true;
+                    var mes = el.closest('.mes'), all = mes ? mes.querySelectorAll('[data-mg="' + mid + '"]') : [el];
+                    for (var j = 0; j < all.length; j++) { all[j].classList.remove('mg-in-wait'); inp.io.unobserve(all[j]); }
+                }
+            }, { rootMargin: '0px 0px -12% 0px', threshold: 0.2 });
+        }
+        /* 已经不在页面上的（被酒馆重画掉的）别再盯着，免得越攒越多 */
+        var still = [];
+        for (i = 0; i < (inp.watching || []).length; i++) {
+            if (inp.watching[i].isConnected) still.push(inp.watching[i]);
+            else inp.io.unobserve(inp.watching[i]);
+        }
+        for (i = 0; i < els.length; i++) {
+            id = els[i].getAttribute('data-mg');
+            if (inp.revealed[id]) continue;
+            els[i].classList.add('mg-in-wait');
+            inp.io.observe(els[i]);
+            still.push(els[i]);
+        }
+        inp.watching = still;
+    }
+
+    function barHtml(r, on, tail, nm, gaveUp) {
+        var html = '', i;
+        if (on && tail && tail.length) {
+            html += '<div class="mg-in-tail">';
+            for (i = 0; i < tail.length; i++) html += inBubble(tail[i], nm, true).outerHTML;
+            html += '</div>';
+        }
+        html += '<div class="mg-in-row">';
+        var pend = r && notePending(r), bad = r && noteFailed(r);
+        if (pend && on) {
+            html += '<span class="mg-in-note">' + esc(nm.companion) + ' 在看这一篇…</span><button type="button" class="mg-in-btn" data-mgact="stop">停</button>';
+        } else if (bad && on) {
+            html += '<span class="mg-in-note mg-in-bad">没读成' + esc(usingLabel()) + '：' + esc(clip(bad.error, 120)) + '</span>' +
+                '<button type="button" class="mg-in-btn" data-mgact="retry">再试一次</button>';
+            var s = settings(), ps = presetList(s);
+            for (i = 0; i < ps.length; i++) {
+                if (!ps[i] || (ps[i].id === s.api_preset && !s.api.use_tavern)) continue;
+                html += '<button type="button" class="mg-in-btn" data-mgact="retry" data-preset="' + esc(ps[i].id) + '">换「' + esc(ps[i].name) + '」再试</button>';
+            }
+            html += '<button type="button" class="mg-in-btn" data-mgact="hide">算了</button>';
+        } else if (on && !hasNote(r)) {
+            html += '<span class="mg-in-note">' + esc(nm.companion) + ' 还没读成这一篇</span>' +
+                '<button type="button" class="mg-in-btn mg-in-go" data-mgact="read">再读一次</button>' +
+                '<button type="button" class="mg-in-btn" data-mgact="hide">算了</button>';
+        } else if (on) {
+            var n = noteCount(r);
+            html += '<span class="mg-in-note">' + esc(nm.companion) + (n ? ' 划了 ' + n + ' 处' : ' 读过了') + (gaveUp ? '。这一楼的画面一直被别的扩展重画，线划不稳，批注先排在这儿' : '') + '</span>' +
+                '<button type="button" class="mg-in-btn" data-mgact="hide">收起</button>' +
+                '<button type="button" class="mg-in-btn" data-mgact="panel">在页边里看</button>';
+        } else {
+            html += '<button type="button" class="mg-in-btn mg-in-go" data-mgact="read">共读这篇</button>';
+        }
+        html += '</div>';
+        return html;
+    }
+
+    function sigOf(r, nm) {
+        var out = [r.key, nm.user, nm.companion];
+        for (var i = 0; i < r.items.length; i++) {
+            var it = r.items[i];
+            out.push(it.id + (it.shut ? 'x' : '') + (it.pending ? 'p' : '') + (it.error ? 'e' : '') + ':' + (it.text || '') + ':' + (it.quote || ''));
+        }
+        return out.join('|');
+    }
+
+    function paintMes(mesEl, id, msg, latest) {
+        var textEl = mesEl.querySelector('.mes_text');
+        if (!textEl) return;
+        var bar = mesEl.querySelector('.mg-in-bar');
+        if (textEl.querySelector('textarea')) {   // 正在编辑这一楼：让开
+            if (bar) bar.parentNode.removeChild(bar);
+            textEl.__mgSig = null;
+            return;
+        }
+        var s = settings(), r = readingOfMsg(msg), on = !!(r && r.inplace);
+        var nm = names(r), sig = on ? sigOf(r, nm) : '';
+        var now = Date.now(), tail = textEl.__mgTail || [];
+
+        /* 正文里的划线和气泡 */
+        var have = textEl.querySelectorAll('[data-mg]').length;
+        var changed = textEl.__mgSig !== sig, wiped = !changed && (textEl.__mgN || 0) !== have;
+        if (changed || wiped) {
+            if (have) unpaint(textEl);
+            /* 防乒乓：别的扩展（美化、前端卡）要是一直把我们画的抹掉，画几回就停手，不跟它对着耗。
+             * 只数「被抹掉」的次数；批注自己变了（新划的、叉掉的）不算，还顺手给它重新来过的机会。 */
+            var log = changed ? [] : (textEl.__mgLog || []).filter(function (t) { return now - t < 10000; });
+            if (wiped) log.push(now);
+            textEl.__mgLog = log;
+            if (changed) textEl.__mgOff = false;
+            else if (log.length > 5) textEl.__mgOff = true;
+            textEl.__mgSig = sig; textEl.__mgN = 0; tail = [];
+            if (on) {
+                if (textEl.__mgOff) {
+                    for (var q = 0; q < r.items.length; q++) {
+                        var o = r.items[q];
+                        if (o.kind !== 'hl' && !o.shut && !(o.kind === 'note' && (o.pending || o.error)) && (trim(o.text) || o.pending)) tail.push(o);
+                    }
+                } else {
+                    var got = drawInto(textEl, r, nm);
+                    textEl.__mgN = got.n; tail = got.tail;
+                    watchReveal(mesEl);
+                }
+            }
+            textEl.__mgTail = tail;
+        }
+
+        /* 楼下面那一小条：「共读这篇」／进度／收起 */
+        var want = on || (s.inplace_chip && id === latest && !isGenerating());
+        if (!want) { if (bar) bar.parentNode.removeChild(bar); return; }
+        var html = barHtml(r, on, tail, nm, !!textEl.__mgOff);
+        if (!bar) {
+            bar = document.createElement('div');
+            bar.className = 'mg-in-bar';
+            textEl.parentNode.insertBefore(bar, textEl.nextSibling);
+        }
+        if (bar.__mgHtml !== html) { bar.innerHTML = html; bar.__mgHtml = html; }
+    }
+
+    function paintAll() {
+        if (!HAS_DOM) return;
+        var chatEl = document.getElementById('chat');
+        if (!chatEl) return;
+        var chat;
+        try { chat = ctx().chat || []; } catch (e) { return; }
+        if (inp.mo) inp.mo.disconnect();
+        try {
+            inp.conf = confSig();
+            var latest = latestReplyId(), nodes = chatEl.querySelectorAll('.mes[mesid]');
+            for (var i = 0; i < nodes.length; i++) {
+                var id = parseInt(nodes[i].getAttribute('mesid'), 10), msg = chat[id];
+                if (!msg || msg.is_user || msg.is_system) {
+                    var old = nodes[i].querySelector('.mg-in-bar');
+                    if (old) old.parentNode.removeChild(old);
+                    continue;
+                }
+                try { paintMes(nodes[i], id, msg, latest); } catch (e) { try { console.warn('[页边] 第 ' + id + ' 楼没画上：', e); } catch (e2) { } }
+            }
+        } finally {
+            inp.conf = null;
+            watchChat();
+        }
+    }
+
+    function watchChat() {
+        var chatEl = document.getElementById('chat');
+        if (!chatEl || typeof MutationObserver !== 'function') return;
+        if (!inp.mo) inp.mo = new MutationObserver(function () { if (!isGenerating()) paintSoon(160); });
+        inp.mo.observe(chatEl, { childList: true, subtree: true });
+    }
+
+    function itemInMes(mesEl, itemId) {
+        var id = parseInt(mesEl.getAttribute('mesid'), 10), msg = (ctx().chat || [])[id];
+        var r = msg ? readingOfMsg(msg) : null;
+        return r ? { r: r, it: findItem(r, itemId), id: id } : null;
+    }
+
+    /* 原文那一层的点按。抢在酒馆自己的点按之前接住（有的设置下点正文会进编辑）。 */
+    function onChatClick(ev) {
+        var t = ev.target;
+        if (!t || !t.closest) return;
+        var act = t.closest('[data-mgact]'), mark = act ? null : t.closest('.mg-in-mark'), bub = t.closest('.mg-in-bub'), bar = t.closest('.mg-in-bar');
+        if (!act && !mark && !bub && !bar) return;
+        var mesEl = t.closest('.mes');
+        if (!mesEl || !mesEl.closest('#chat')) return;
+        ev.stopPropagation();
+        if (act || mark) ev.preventDefault();
+        var id = parseInt(mesEl.getAttribute('mesid'), 10), hit, k;
+        if (mark) {
+            hit = itemInMes(mesEl, mark.getAttribute('data-mg'));
+            if (!hit || !hit.it) return;
+            var opened = false;
+            for (k = 0; k < hit.r.items.length; k++) {
+                var o = hit.r.items[k];
+                if ((o === hit.it || o.re === hit.it.id) && o.shut) { delete o.shut; opened = true; }
+            }
+            if (opened) { touch(hit.r); render(); paintSoon(0); }
+            else {
+                var b = mesEl.querySelector('.mg-in-bub[data-mg="' + hit.it.id + '"]');
+                if (b) { b.classList.remove('is-flash'); void b.offsetWidth; b.classList.add('is-flash'); }
+            }
+            return;
+        }
+        if (!act) return;
+        var what = act.getAttribute('data-mgact');
+        if (what === 'read') return void inplaceStart(id);
+        if (what === 'stop') {
+            stopAll();
+            var mm = (ctx().chat || [])[id], rr = mm ? readingOfMsg(mm) : null;
+            if (rr && !hasNote(rr)) { rr.inplace = false; touch(rr); }   // 一处都没划成就停了：回到「共读这篇」
+            paintSoon(0);
+            return;
+        }
+        var msg = (ctx().chat || [])[id], r = msg ? readingOfMsg(msg) : null;
+        if (!r) return;
+        if (what === 'hide') { r.inplace = false; touch(r); paintSoon(0); return; }
+        if (what === 'panel') return void openMessage(id);
+        if (what === 'retry') {
+            var s = settings(), pid = act.getAttribute('data-preset'), bad = noteFailed(r);
+            if (pid && presetOf(s, pid)) { presetApply(s, pid); saveSettings(); toast('换成「' + presetOf(s, pid).name + '」了。'); }
+            if (bad) regen(r, bad); else inplaceStart(id);
+            paintSoon(0);
+            return;
+        }
+        if (what === 'shut') {
+            var holder = act.closest('.mg-in-bub');
+            hit = holder ? itemInMes(mesEl, holder.getAttribute('data-mg')) : null;
+            if (hit && hit.it) { hit.it.shut = true; touch(hit.r); render(); paintSoon(0); }
+        }
+    }
+
+    function bindInplace() {
+        if (!HAS_DOM) return;
+        document.addEventListener('click', onChatClick, true);
+        watchChat();
+        paintSoon(400);
+    }
+
+    /* ================================================================
      * 10. 入口与开机
      * ================================================================ */
 
-    var MES_BTN = '<div class="mes_button mg-mes-btn fa-solid fa-book-open interactable" title="页边 · 共读这一篇" tabindex="0"></div>';
+    var MES_BTN = '<div class="mes_button mg-mes-btn2 fa-solid fa-highlighter interactable" title="页边 · 就在这一楼上共读（一口气读完）" tabindex="0"></div>' +
+        '<div class="mes_button mg-mes-btn fa-solid fa-book-open interactable" title="页边 · 摊开这一篇，一段一段读" tabindex="0"></div>';
 
     function syncMesButtons() {
         var on = !!settings().show_button;
         var $tpl = $('#message_template .mes_buttons .extraMesButtons');
         if (on) {
-            if ($tpl.length && !$tpl.find('.mg-mes-btn').length) $tpl.prepend(MES_BTN);
+            if ($tpl.length && !$tpl.find('.mg-mes-btn2').length) { $tpl.find('.mg-mes-btn').remove(); $tpl.prepend(MES_BTN); }
             $('#chat .mes .extraMesButtons').each(function () {
-                if (!$(this).find('.mg-mes-btn').length) $(this).prepend(MES_BTN);
+                if (!$(this).find('.mg-mes-btn2').length) { $(this).find('.mg-mes-btn').remove(); $(this).prepend(MES_BTN); }
             });
         } else {
-            $('.mg-mes-btn').remove();
+            $('.mg-mes-btn, .mg-mes-btn2').remove();
         }
     }
 
@@ -2569,6 +3060,9 @@
 
     function onChatChanged() {
         books.key = null;
+        inp.revealed = {}; inp.generating = false;
+        if (inp.io) { try { inp.io.disconnect(); } catch (e) { } inp.watching = []; }
+        paintSoon(400);
         stopAll(true);
         cur = null; quote = null; pendingSel = null; focusSeg = 0;
         if (tab === 'read') tab = 'shelf';
@@ -2585,6 +3079,10 @@
         if (t.CHARACTER_MESSAGE_RENDERED) ev.on(t.CHARACTER_MESSAGE_RENDERED, again);
         if (t.USER_MESSAGE_RENDERED) ev.on(t.USER_MESSAGE_RENDERED, again);
         if (t.MORE_MESSAGES_LOADED) ev.on(t.MORE_MESSAGES_LOADED, again);
+        if (t.GENERATION_STARTED) ev.on(t.GENERATION_STARTED, function (type, opts, dry) { if (!dry) { inp.generating = true; inp.genAt = Date.now(); paintSoon(0); } });
+        var done = function () { inp.generating = false; paintSoon(500); };
+        if (t.GENERATION_ENDED) ev.on(t.GENERATION_ENDED, done);
+        if (t.GENERATION_STOPPED) ev.on(t.GENERATION_STOPPED, done);
         var stale = function () { books.key = null; };
         if (t.WORLDINFO_UPDATED) ev.on(t.WORLDINFO_UPDATED, stale);
         if (t.WORLDINFO_SETTINGS_UPDATED) ev.on(t.WORLDINFO_SETTINGS_UPDATED, stale);
@@ -2602,6 +3100,11 @@
             var id = parseInt($(this).closest('.mes').attr('mesid'), 10);
             if (!isNaN(id)) openMessage(id);
         });
+        $(document).on('click', '.mg-mes-btn2', function () {
+            var id = parseInt($(this).closest('.mes').attr('mesid'), 10);
+            if (!isNaN(id)) inplaceStart(id);
+        });
+        bindInplace();
         makeSettingsEntry();
         makeWandEntry();
         registerSlash();
@@ -2614,7 +3117,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
-            anchorOf: anchorOf, bubblesOf: bubblesOf, filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
+            looseOf: looseOf, findLoose: findLoose, hintOf: hintOf, beforeOf: beforeOf, anchorOf: anchorOf, bubblesOf: bubblesOf, filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
             summaryTagNames: summaryTagNames, summaryOf: summaryOf, buildRecap: buildRecap, pickLoreEntries: pickLoreEntries, buildLore: buildLore,
             locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,

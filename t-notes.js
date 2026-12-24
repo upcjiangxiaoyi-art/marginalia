@@ -114,5 +114,37 @@ eq(seen, [[0, 4, false], [5, 12, false], [13, 17, true]], '钉：每个自然段
 eq(htmlB, '<div class="mg-p" data-off="0">第一句。</div><i>0</i><div class="mg-p" data-off="5">第二句在这里。</div><i>5</i><div class="mg-p" data-off="13">第三句。</div><i>13</i>', '钉：插在那一段后面，段落自己的偏移不变');
 eq(m.markSegment('甲\n乙', []), '<div class="mg-p" data-off="0">甲</div><div class="mg-p" data-off="2">乙</div>', '钉：不传就和原来一样');
 
+/* ---- 原文共读：在酒馆画好的那一楼里找一句话 ---- */
+eq(m.looseOf('*码头 起雾了。*\n\n“**沈砚**。”他说'), '码头起雾了。"沈砚。"他说', '原文：去空白、去 markdown 记号，弯引号当直引号');
+eq(m.looseOf('> ~~删掉~~ `码` # 题'), '删掉码题', '原文：引用号、删除线、反引号、井号也不算字');
+eq(m.looseOf(null), '', '原文：空的不炸');
+var flatA = m.looseOf('码头起雾了。灯塔的光在雾里化成一团毛边。“沈砚。”他说，像是在回答。她没回头。后来她没回头。');
+eq(m.findLoose(flatA, '灯塔的光在雾里*化成一团毛边*', 0), { at: 6, len: 13 }, '原文：引的句子带着星号，页面上没有，照样找得到');
+eq(m.findLoose(flatA, '“**沈砚**。”他说', 0), { at: 20, len: 7 }, '原文：跨着粗体和引号的也找得到');
+eq(m.findLoose(flatA, '页面上没有的一句', 0), null, '原文：找不到就说找不到');
+eq(m.findLoose(flatA, '。', 0), null, '原文：太短的不找（一个标点到处都是）');
+var first = flatA.indexOf('她没回头'), second = flatA.lastIndexOf('她没回头');
+eq([m.findLoose(flatA, '她没回头', 0).at, m.findLoose(flatA, '她没回头', 1).at], [first, second], '原文：同一句出现两次，挑离它在全文里的位置近的那次');
+eq(first !== second, true, '原文：（上一条确实是两处）');
+/* 思考块里提过一遍、正文一遍、摘要里又一遍：靠前面紧挨着的字认出正文那一遍，位置估得再偏也不怕 */
+var flatB = m.looseOf('<think>她没回头这句留到最后。</think>码头起雾了。“船不会来了。”他说。她没回头，只是拉了拉围巾。码头初见，她没回头。');
+var body = flatB.indexOf('她没回头，只是');
+eq([0, 0.5, 1].map(function (h) { return m.findLoose(flatB, '她没回头', h, '“船不会来了。”他说。').at; }), [body, body, body], '原文：同一句出现三次，靠前面的字认出正文那一次');
+eq(m.findLoose(flatB, '她没回头', 0, '对不上的前文').at, flatB.indexOf('她没回头'), '原文：前面的字都对不上，就退回按位置挑');
+var rbf = { segs: ['码头起雾了。\n\n“船不会来了。”他说。', '她没回头，只是拉了拉围巾。'], items: [] };
+eq(m.beforeOf(rbf, { seg: 1, s: 0 }), '码头起雾了。"船不会来了。"他说。'.slice(-16), '原文：一段开头的句子，前文接着上一段的尾巴');
+eq(m.beforeOf(rbf, { seg: 0, s: 3 }), '码头起', '原文：前文不够长就有多少算多少');
+var rh = { segs: ['一二三四五。', '六七八九十。'], items: [] };
+eq([m.hintOf(rh, { seg: 0, s: 0 }), m.hintOf(rh, { seg: 1, s: 0 }), m.hintOf(rh, { seg: 1, s: 3 })], [0, 0.5, 0.75], '原文：一句话在全文里大概的位置');
+eq(m.hintOf({ segs: [], items: [] }, { seg: 0 }), 0, '原文：空篇不炸');
+
+/* ---- 一口气读好几段：能划的处数跟着多，封顶 8 ---- */
+eq(/挑 1 到 8 处/.test(m.noteFormat(8)) && /挑 1 到 8 处/.test(m.noteFormat(99)), true, '处数：最多 8 处');
+var rq = { key: 'k', mes: 3, name: '她', title: 't', segs: ['第一段。', '第二段。', '第三段。'], cursor: 2, items: [] };
+var reqAll = m.buildRequest('note', rq, { seg: 2, from: 0, max: 7, names: { user: '我', char: '她', companion: '猫猫' } });
+var uAll = reqAll.user || (reqAll.messages && reqAll.messages[1] && reqAll.messages[1].content) || JSON.stringify(reqAll);
+eq(/挑 1 到 7 处/.test(uAll), true, '处数：这一次要几处，由这一次说了算');
+eq(/第一段。[\s\S]*第二段。[\s\S]*第三段。/.test(uAll), true, '处数：整篇三段都在「刚翻到的这段」里');
+
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
 process.exit(fails ? 1 : 0);

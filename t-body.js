@@ -1,0 +1,63 @@
+// 取正文、切段。跑法：node t-body.js
+var m = require('./index.js');
+var fails = 0;
+function eq(a, b, msg) {
+  if (JSON.stringify(a) !== JSON.stringify(b)) { fails++; console.log('✗', msg, '\n   got ', JSON.stringify(a), '\n   want', JSON.stringify(b)); }
+  else console.log('✓', msg);
+}
+function ok(v, msg) { eq(!!v, true, msg); }
+
+// ---- 洗正文 ----
+eq(m.cleanBody('<think>先想想怎么写</think>\n她推开门。\n\n雨还在下。'), '她推开门。\n\n雨还在下。', '思考块连内容一起剔掉');
+eq(m.cleanBody('先想想怎么写……\n</think>\n她推开门。'), '她推开门。', '只有结尾标签的思考块：结尾之前都不要');
+eq(m.cleanBody('她推开门。\n<details><summary>状态栏</summary>好感 +3</details>'), '她推开门。', '折叠的状态栏剔掉');
+eq(m.cleanBody('她推开门。\n```\n时间：深夜\n地点：码头\n```\n雨还在下。'), '她推开门。\n\n雨还在下。', '代码块默认剔掉');
+eq(m.cleanBody('她说：\n```\nprint(1)\n```', { drop_code: false }), '她说：\n```\nprint(1)\n```', '关掉之后代码块留着');
+eq(m.cleanBody('*她低下头。*“**不行**。”'), '她低下头。“不行。”', '星号强调去掉，字留下');
+eq(m.cleanBody('## 第三幕\n\n> 引一句\n\n---\n\n正文'), '第三幕\n\n引一句\n\n正文', '标题号、引用号、分隔线去掉');
+eq(m.cleanBody('<p>第一段</p><p>第二段</p>a<br>b'), '第一段\n第二段\na\nb', 'HTML 段落和换行变成换行');
+eq(m.cleanBody('<font color="red">红字</font> &amp; 3 &lt; 5'), '红字 & 3 < 5', '其余标签剥壳留字，实体还原');
+eq(m.cleanBody('3 < 5 而且 7 > 2'), '3 < 5 而且 7 > 2', '正文里的大于小于号不当成标签');
+eq(m.cleanBody('<!-- 注释 -->正文'), '正文', 'HTML 注释剔掉');
+eq(m.cleanBody('前言\n<content>\n正文一\n</content>\n状态\n<content>正文二</content>', { body_tag: 'content' }), '正文一\n\n正文二', '填了正文标签：只取标签里的，多段拼起来');
+eq(m.cleanBody('前言<content>写到一半', { body_tag: '<content>' }), '写到一半', '正文标签没闭合（被截断）：取开头之后的全部');
+eq(m.cleanBody('没有这个标签的回复', { body_tag: 'content' }), '没有这个标签的回复', '正文标签没出现：退回整条回复');
+eq(m.cleanBody('正文<StatusBlock>体力 3</StatusBlock>', { drop_tags: 'think, StatusBlock' }), '正文', '自己加的剔除标签生效');
+eq(m.cleanBody('a\r\n\r\n\r\n\r\nb  \n  c'), 'a\n\nb\nc', '空行压成一个，行首行尾空白去掉');
+eq(m.cleanBody(null), '', '空消息不炸');
+
+// ---- 切段 ----
+function para(n, ch) { var s = ''; while (s.length < n - 1) s += (ch || '字'); return s + '。'; }
+var text = [para(150), para(150), para(150), para(150), para(150)].join('\n');
+var segs = m.splitSegments([para(150), para(150), para(150), para(150), para(150)].join('\n\n'), 400);
+eq(segs.length, 3, '五个 150 字的自然段，每段约 400 字 → 三段');
+eq(segs.join('\n'), text, '切完再拼回去，一个字不少；段内自然段之间是一个换行');
+ok(segs.every(function (s) { return s.length <= 400; }), '每段都不超过上限');
+
+var long = '';
+for (var i = 0; i < 30; i++) long += para(50, String.fromCharCode(0x4e00 + i));
+segs = m.splitSegments(long, 300);
+ok(segs.length >= 4, '一个 1500 字的大自然段按句子拆开（' + segs.length + ' 段）');
+eq(segs.join('').replace(/\n/g, ''), long, '拆大自然段不丢字');
+ok(segs.every(function (s) { return /。$/.test(s); }), '每段都断在句号上');
+
+var noPunct = ''; while (noPunct.length < 1000) noPunct += '啊';
+segs = m.splitSegments(noPunct, 200);
+eq(segs.join('').replace(/\n/g, ''), noPunct, '一千字没有标点：硬切，不丢字');
+ok(segs.length >= 4, '没有标点也切得开（' + segs.length + ' 段）');
+
+segs = m.splitSegments(para(390) + '\n\n' + '尾巴。', 400);
+eq(segs, [para(390) + '\n尾巴。'], '尾巴太短：并进上一段');
+segs = m.splitSegments(para(350, '甲') + para(300, '乙') + para(100, '丙') + '\n' + para(100, '丁'), 400);
+eq(segs.join('|'), para(350, '甲') + '|' + para(300, '乙') + para(100, '丙') + '|' + para(100, '丁'), '大自然段按句子拆开后各归各段，后面的自然段照常另起');
+eq(m.splitSegments('只有一句。', 400), ['只有一句。'], '很短的回复就是一段');
+eq(m.splitSegments('', 400), [], '空正文切出零段');
+eq(m.splitSegments('“走吗？”他问。“走。”', 400), ['“走吗？”他问。“走。”'], '短对白不拆');
+
+// ---- 指纹 ----
+eq(m.textKey('同一篇'), m.textKey('同一篇'), '同一篇正文指纹相同');
+ok(m.textKey('同一篇') !== m.textKey('同一篇。'), '改一个字指纹就变');
+eq(m.titleOf('这是第一行，很长很长很长很长很长很长很长很长很长很长\n第二行'), '这是第一行，很长很长很长很长很长很长很长很长…', '标题取第一行，过长截断');
+
+console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
+process.exit(fails ? 1 : 0);

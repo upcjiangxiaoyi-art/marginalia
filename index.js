@@ -1,0 +1,1756 @@
+/*
+ * Marginalia —— 页边 · 酒馆共读
+ *
+ * 做什么：把酒馆里的一篇回复摊开成一页书，你和陪读人一段一段往下读。
+ *        陪读人是另一个模型，有自己的连接和人设；它在页边写批注，你划线、问它、自己也记。
+ *
+ * 三条规矩（全部本地可验证）：
+ *  1. 同步翻页：发给陪读人的正文只到你翻开的那一段为止，后面的一个字都不出门。
+ *  2. 不碰正戏：共读里说的话不进酒馆聊天记录，不注入演员的上下文。
+ *  3. 看得见：发给陪读人的原文，在「设置 · 幕后」里原样可查。
+ *
+ * 存哪儿：
+ *  - 全局设置（extensionSettings）：陪读人、连接、阅读偏好
+ *  - 读书账本（chatMetadata）：每个聊天自己的书架、划线、批注、进度
+ */
+(function () {
+    'use strict';
+
+    /* ================================================================
+     * 1. 常量与小工具
+     * ================================================================ */
+
+    /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
+    var VERSION = '0.1.0';
+
+    var EXT = 'marginalia';
+    var PANEL_ID = 'mg_panel';
+    var HAS_DOM = typeof window !== 'undefined' && typeof document !== 'undefined';
+
+    function ctx() { return SillyTavern.getContext(); }
+
+    function trim(v) { return String(v == null ? '' : v).replace(/^\s+|\s+$/g, ''); }
+    function isArray(v) { return Object.prototype.toString.call(v) === '[object Array]'; }
+    function isObject(v) { return !!v && typeof v === 'object' && !isArray(v); }
+    function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+    function nowIso() { return new Date().toISOString(); }
+    function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+    function uid(prefix) {
+        return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    }
+
+    function esc(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function clip(text, n) {
+        var t = String(text == null ? '' : text).replace(/\s+/g, ' ');
+        t = trim(t);
+        return t.length > n ? (t.slice(0, n) + '…') : t;
+    }
+
+    function toast(msg, kind) {
+        try {
+            var t = window.toastr;
+            if (!t) return;
+            if (kind === 'error') t.error(msg, '页边');
+            else if (kind === 'warning') t.warning(msg, '页边');
+            else if (kind === 'success') t.success(msg, '页边');
+            else t.info(msg, '页边');
+        } catch (e) { }
+    }
+
+    /* 聊天身份令牌：跨异步边界确认「还是刚才那个聊天」。拿不到就返回空串。 */
+    function chatToken() {
+        var c;
+        try { c = ctx(); } catch (e) { return ''; }
+        try {
+            if (typeof c.getCurrentChatId === 'function') {
+                var v = c.getCurrentChatId();
+                if (v !== null && v !== undefined && v !== '') return String(v);
+            }
+        } catch (e) { }
+        try { if (c.chatId) return String(c.chatId); } catch (e) { }
+        return '';
+    }
+
+    /* ================================================================
+     * 2. 提示词：可编辑的「怎么说」 + 代码接管的「规矩」
+     *    规矩不进编辑框——「后面还没翻开」这句被误删，陪读人就会开始编后文。
+     * ================================================================ */
+
+    var DEFAULT_PERSONA =
+        '你是 {{user}} 的陪读人，叫「{{companion}}」。你们凑在同一页前，{{user}} 翻一段，你跟着读一段。\n' +
+        '你有自己的口味和脾气：会被好句子打动，会留意细节，也会吐槽、会猜后面。' +
+        '说话像熟人之间随口说的，不端着，不写评论文章。';
+
+    var CONTRACT =
+        '【共读规矩】\n' +
+        '1. 你读到的只有下面给你的这些。后面的还没翻开，你不知道会发生什么；想猜可以，但要说成猜，不要当成已经发生的事。\n' +
+        '2. 这篇文字是「{{char}}」在一场角色扮演里写下的回复。你是读者，不是戏里的人：不续写正文，不替戏里的角色说话。\n' +
+        '3. 只说你自己想说的。不要复述原文，不加标题、编号、署名，不用引号把整段话包起来。';
+
+    var DEFAULT_PROMPTS = {
+        note: '请给「刚翻到的这段」写一条页边批注：一两句，不超过 60 个字。可以是一个反应、一处你留意到的细节、一句吐槽，或者一个猜测。只输出批注本身。',
+        ask: '回 {{user}} 的话。三五句以内，像两个人凑在一页书前小声说话。只输出你要说的话。',
+        closing: '这一篇你们读到这里先合上。给 {{user}} 写一段读后感：三到六句，说说这一篇留给你的东西；可以提你们一路上划过的句子、说过的话。只输出读后感本身。'
+    };
+
+    function fillMacros(tpl, names) {
+        names = names || {};
+        return String(tpl == null ? '' : tpl)
+            .replace(/\{\{user\}\}/gi, names.user || '你')
+            .replace(/\{\{char\}\}/gi, names.char || '角色')
+            .replace(/\{\{companion\}\}/gi, names.companion || '陪读人');
+    }
+
+    /* ================================================================
+     * 3. 设置与账本
+     * ================================================================ */
+
+    function defaultSettings() {
+        return {
+            show_button: true,
+            theme: 'paper',
+            font_size: 17,
+            companion: '陪读人',
+            persona: DEFAULT_PERSONA,
+            api: { use_tavern: false, url: '', key: '', model: '', max_tokens: 1000, temperature: 0.9, timeout_s: 120 },
+            seg_size: 400,
+            auto_note: true,
+            prior_floors: 2,
+            read_budget: 6000,
+            body_tag: '',
+            drop_tags: 'think,thinking,details,style,script',
+            drop_code: true,
+            prompts: { note: '', ask: '', closing: '' }
+        };
+    }
+
+    /* 缺什么补什么，不覆盖已有的。升级加新设置项时老用户不用重填。 */
+    function fillDefaults(target, defs) {
+        for (var k in defs) {
+            if (!Object.prototype.hasOwnProperty.call(defs, k)) continue;
+            if (isObject(defs[k])) {
+                if (!isObject(target[k])) target[k] = {};
+                fillDefaults(target[k], defs[k]);
+            } else if (target[k] === undefined || target[k] === null) {
+                target[k] = defs[k];
+            }
+        }
+        return target;
+    }
+
+    function settings() {
+        var c = ctx();
+        var root = c.extensionSettings || (c.extensionSettings = {});
+        if (!isObject(root[EXT])) root[EXT] = {};
+        return fillDefaults(root[EXT], defaultSettings());
+    }
+
+    function saveSettings() {
+        try {
+            var c = ctx();
+            if (typeof c.saveSettingsDebounced === 'function') c.saveSettingsDebounced();
+        } catch (e) { }
+    }
+
+    function promptFor(kind, s) {
+        var own = s && s.prompts && trim(s.prompts[kind]);
+        return own || DEFAULT_PROMPTS[kind];
+    }
+
+    /* 账本形状：{ v:1, readings:[ reading ] }，新读的排在后面。
+     * reading：{ key, mes, swipe, name, title, segs[], cursor, items[], closing, created, updated }
+     * item：{ id, seg, kind, text, quote?, s?, e?, re?, from?, at }
+     *   kind = note（陪读人的批注）| ta（陪读人回话）| me（你问的）| mine（你自己的批注）| hl（划线） */
+    function blankBook() { return { v: 1, readings: [] }; }
+
+    function sanitizeBook(book) {
+        if (!isObject(book)) return blankBook();
+        if (!isArray(book.readings)) book.readings = [];
+        var keep = [];
+        for (var i = 0; i < book.readings.length; i++) {
+            var r = book.readings[i];
+            if (!isObject(r) || !isArray(r.segs) || !r.segs.length) continue;
+            r.cursor = clamp(parseInt(r.cursor, 10) || 0, 0, r.segs.length - 1);
+            if (!isArray(r.items)) r.items = [];
+            var items = [];
+            for (var k = 0; k < r.items.length; k++) {
+                var it = r.items[k];
+                if (!isObject(it)) continue;
+                /* 上次没写完就关了页面的：有半截留半截，一个字没有的丢掉 */
+                if (it.pending || it.error) {
+                    delete it.pending; delete it.error;
+                    if (!trim(it.text) && (it.kind === 'note' || it.kind === 'ta')) continue;
+                }
+                it.seg = clamp(parseInt(it.seg, 10) || 0, 0, r.segs.length - 1);
+                items.push(it);
+            }
+            r.items = items;
+            delete r.closing_pending; delete r.closing_error;
+            if (typeof r.closing !== 'string') r.closing = '';
+            keep.push(r);
+        }
+        book.readings = keep;
+        return book;
+    }
+
+    function getBook(create) {
+        var c = ctx();
+        var meta = c.chatMetadata;
+        if (!isObject(meta)) return null;
+        var born = false;
+        if (!isObject(meta[EXT])) {
+            if (!create) return null;
+            meta[EXT] = blankBook();
+            born = true;
+        }
+        if (!meta[EXT].__checked) {
+            /* 体检只在账本刚从盘上读出来时做一次——读到一半再做，会把「正在写」的占位当成上次的残留清掉。
+             * 标记不可枚举：不随账本存盘，换聊天后新对象自然重新体检。 */
+            if (!born) sanitizeBook(meta[EXT]);
+            try { Object.defineProperty(meta[EXT], '__checked', { value: true, enumerable: false }); } catch (e) { }
+        }
+        return meta[EXT];
+    }
+
+    function saveBook() {
+        try {
+            var c = ctx();
+            if (typeof c.saveMetadataDebounced === 'function') c.saveMetadataDebounced();
+            else if (typeof c.saveMetadata === 'function') c.saveMetadata();
+        } catch (e) { }
+    }
+
+    /* ================================================================
+     * 4. 取正文、切段（纯函数）
+     * ================================================================ */
+
+    function innerOfTag(text, tag) {
+        var name = escRe(tag);
+        var re = new RegExp('<' + name + '\\b[^>]*>([\\s\\S]*?)<\\/' + name + '\\s*>', 'gi');
+        var out = [], m;
+        while ((m = re.exec(text))) out.push(m[1]);
+        if (out.length) return out.join('\n\n');
+        /* 只有开头没有结尾（被截断的回复）：取开头之后的全部 */
+        var open = new RegExp('<' + name + '\\b[^>]*>', 'i').exec(text);
+        if (open) return text.slice(open.index + open[0].length);
+        return '';
+    }
+
+    /* 把一条酒馆消息洗成能读的正文：去思考块、状态栏、HTML 和 Markdown 记号。 */
+    function cleanBody(raw, opts) {
+        opts = opts || {};
+        var t = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n');
+
+        var bodyTag = trim(opts.body_tag).replace(/^<|>$/g, '');
+        if (bodyTag) {
+            var inner = innerOfTag(t, bodyTag);
+            if (trim(inner)) t = inner;
+        }
+
+        var drops = String(opts.drop_tags == null ? 'think,thinking,details,style,script' : opts.drop_tags).split(/[,，\s]+/);
+        for (var i = 0; i < drops.length; i++) {
+            var name = trim(drops[i]).replace(/^<|>$/g, '');
+            if (!name) continue;
+            var n = escRe(name);
+            t = t.replace(new RegExp('<' + n + '\\b[^>]*>[\\s\\S]*?<\\/' + n + '\\s*>', 'gi'), '');
+            /* 有的模型只吐结尾标签：结尾之前的都是思考 */
+            if (/^think/i.test(name)) {
+                var close = new RegExp('<\\/' + n + '\\s*>', 'i').exec(t);
+                if (close) t = t.slice(close.index + close[0].length);
+            }
+        }
+
+        t = t.replace(/<!--[\s\S]*?-->/g, '');
+        if (opts.drop_code !== false) t = t.replace(/```[\s\S]*?```/g, '');
+        t = t.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6]|tr|blockquote)\s*>/gi, '\n');
+        t = t.replace(/<\/?[a-zA-Z\u4e00-\u9fa5_][^<>\n]{0,200}>/g, '');
+        t = t.replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"').replace(/&#39;/g, '\'').replace(/&amp;/g, '&');
+
+        t = t.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '');
+        t = t.replace(/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm, '');
+        t = t.replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2');
+        t = t.replace(/(^|[^*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, '$1$2');
+        t = t.replace(/^[ \t]*>[ \t]?/gm, '');
+
+        t = t.replace(/[ \t\u3000]+$/gm, '').replace(/^[ \t]+/gm, '');
+        t = t.replace(/\n{3,}/g, '\n\n');
+        return trim(t);
+    }
+
+    function splitSentences(para) {
+        var parts = para.match(/[^。！？!?…]+[。！？!?…]+[”’」』）)"']*|[^。！？!?…]+$/g);
+        return parts && parts.length ? parts : [para];
+    }
+
+    /* 正文切成段：按自然段装箱，每段大约 size 字；太长的自然段按句子拆。
+     * 段内的自然段用一个换行隔开。 */
+    function splitSegments(text, size) {
+        size = clamp(parseInt(size, 10) || 400, 80, 4000);
+        var raw = String(text == null ? '' : text).split(/\n+/);
+        var units = [];   // { t, glue }：glue = 和前一块同属一个自然段
+        for (var i = 0; i < raw.length; i++) {
+            var p = trim(raw[i]);
+            if (!p) continue;
+            if (p.length <= size * 1.5) { units.push({ t: p, glue: false }); continue; }
+            var sents = splitSentences(p), cur = '', first = true;
+            for (var k = 0; k < sents.length; k++) {
+                var sen = sents[k];
+                while (sen.length > size * 1.5) {   // 一句话没有标点还特别长：硬切
+                    if (cur) { units.push({ t: cur, glue: !first }); first = false; cur = ''; }
+                    units.push({ t: sen.slice(0, size), glue: !first }); first = false;
+                    sen = sen.slice(size);
+                }
+                if (cur && cur.length + sen.length > size) { units.push({ t: cur, glue: !first }); first = false; cur = ''; }
+                cur += sen;
+            }
+            if (cur) units.push({ t: cur, glue: !first });
+        }
+
+        var segs = [], buf = '';
+        for (var u = 0; u < units.length; u++) {
+            var unit = units[u];
+            if (buf && buf.length + unit.t.length > size) { segs.push(buf); buf = ''; }
+            buf += (buf && !unit.glue ? '\n' : '') + unit.t;   // 同一个自然段拆出来的两块落进同一段：原样接上
+        }
+        if (buf) segs.push(buf);
+
+        /* 尾巴太短就并进上一段——最后一页只有一句话，翻过去挺扫兴 */
+        if (segs.length >= 2 && segs[segs.length - 1].length < size * 0.25) {
+            var tail = segs.pop();
+            segs[segs.length - 1] += '\n' + tail;
+        }
+        return segs;
+    }
+
+    /* 正文指纹：同一篇正文不管挪到第几楼都认得；改过正文就算新的一篇。 */
+    function textKey(text) {
+        var t = String(text == null ? '' : text), h = 0x811c9dc5;
+        for (var i = 0; i < t.length; i++) {
+            h ^= t.charCodeAt(i);
+            h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+        }
+        return 'r' + h.toString(16) + '_' + t.length.toString(36);
+    }
+
+    function titleOf(text) {
+        var first = trim(String(text || '').split('\n')[0]);
+        return first.length > 22 ? first.slice(0, 22) + '…' : first;
+    }
+
+    function totalChars(segs, from, to) {
+        var n = 0;
+        for (var i = from; i <= to && i < segs.length; i++) n += segs[i].length;
+        return n;
+    }
+
+    /* ================================================================
+     * 5. 给陪读人看的东西（纯函数）
+     *    铁律：这里拼出的任何文字，都不许包含 cursor 之后的段。
+     * ================================================================ */
+
+    /* 超出预算时留尾巴——离现在最近的最要紧。尽量从一个自然段的开头留起。 */
+    function clipTail(text, limit) {
+        text = String(text == null ? '' : text);
+        limit = Math.max(200, parseInt(limit, 10) || 6000);
+        if (text.length <= limit) return text;
+        var tail = text.slice(text.length - limit);
+        var nl = tail.indexOf('\n');
+        if (nl >= 0 && nl < 200) tail = tail.slice(nl + 1).replace(/^\n+/, '');
+        return '（前面略去约 ' + (text.length - tail.length) + ' 字）\n' + tail;
+    }
+
+    function threadLine(it, names) {
+        if (it.kind === 'note') return names.companion + '（页边批注）：' + it.text;
+        if (it.kind === 'ta') return names.companion + '：' + it.text;
+        if (it.kind === 'mine') return names.user + '（页边批注' + (it.quote ? '，指着「' + clip(it.quote, 80) + '」' : '') + '）：' + it.text;
+        if (it.kind === 'hl') return names.user + ' 划下：「' + clip(it.quote, 120) + '」';
+        if (it.kind === 'me') {
+            if (it.quote && trim(it.text)) return names.user + '（指着「' + clip(it.quote, 120) + '」）：' + it.text;
+            if (it.quote) return names.user + ' 划下「' + clip(it.quote, 120) + '」，想听你怎么看。';
+            return names.user + '：' + it.text;
+        }
+        return '';
+    }
+
+    function settled(it) { return !it.pending && !it.error && (it.kind === 'hl' || trim(it.text) || it.quote); }
+
+    /* kind：note（翻页批注）| ask（回话）| closing（读后感）
+     * o：{ settings, names, seg, from, me, skip, prior[], memory[] } */
+    function buildRequest(kind, r, o) {
+        o = o || {};
+        var s = o.settings || defaultSettings();
+        var names = o.names || {};
+        names = { user: names.user || '你', char: names.char || '角色', companion: names.companion || '陪读人' };
+        var cursor = clamp(parseInt(r.cursor, 10) || 0, 0, r.segs.length - 1);
+        var seg = clamp(o.seg == null ? cursor : parseInt(o.seg, 10) || 0, 0, cursor);   // 钉死：不许越过 cursor
+        var budget = clamp(parseInt(s.read_budget, 10) || 6000, 500, 60000);
+        var items = isArray(r.items) ? r.items : [];
+        var i;
+
+        var sys = [fillMacros(trim(s.persona) || DEFAULT_PERSONA, names), fillMacros(CONTRACT, names)];
+        if (isArray(o.memory) && o.memory.length) {
+            sys.push('【你们之前一起读过的，你当时的读后感】\n' + o.memory.join('\n'));
+        }
+
+        var u = [];
+        if (isArray(o.prior) && o.prior.length) {
+            u.push('【前情 · 这一篇之前的几层楼，只是让你知道来龙去脉】\n' + o.prior.join('\n\n'));
+        }
+        u.push('【这一篇】「' + names.char + '」写的回复，共 ' + r.segs.length + ' 段，你们现在读到第 ' + (cursor + 1) + ' 段' +
+            (cursor >= r.segs.length - 1 ? '（已经是最后一段）。' : '，后面还没翻开。'));
+
+        if (kind === 'note') {
+            var from = clamp(o.from == null ? seg : parseInt(o.from, 10) || 0, 0, seg);
+            if (from > 0) u.push('【已经读过的】\n' + clipTail(r.segs.slice(0, from).join('\n\n'), budget));
+            u.push('【刚翻到的这段】\n' + r.segs.slice(from, seg + 1).join('\n\n'));
+            var mineNotes = [];
+            for (i = 0; i < items.length; i++) {
+                if (items[i].kind === 'note' && items[i].seg < from && settled(items[i]) && items[i].id !== o.skip) mineNotes.push('· ' + clip(items[i].text, 80));
+            }
+            if (mineNotes.length) u.push('【你前面写过的批注，别重复】\n' + mineNotes.slice(-5).join('\n'));
+        } else {
+            u.push('【已经读过的】\n' + clipTail(r.segs.slice(0, cursor + 1).join('\n\n'), kind === 'closing' ? budget * 2 : budget));
+        }
+
+        if (kind === 'ask') {
+            if (seg !== cursor || cursor > 0) u.push('【你们正凑着看的这一段（第 ' + (seg + 1) + ' 段）】\n' + r.segs[seg]);
+            var lines = [];
+            for (i = 0; i < items.length; i++) {
+                var it = items[i];
+                if (o.me && it.id === o.me.id) break;   // 只带这句话之前说过的
+                if (it.seg !== seg || !settled(it) || it.id === o.skip) continue;
+                lines.push(threadLine(it, names));
+            }
+            if (lines.length) u.push('【你们在这段边上已经说过的】\n' + lines.slice(-12).join('\n'));
+            if (o.me) u.push('【刚才】\n' + threadLine(o.me, names));
+        }
+
+        if (kind === 'closing') {
+            var trail = [];
+            for (i = 0; i < items.length; i++) {
+                if (!settled(items[i])) continue;
+                var line = threadLine(items[i], names);
+                if (line) trail.push('· 第 ' + (items[i].seg + 1) + ' 段｜' + clip(line, 120));
+            }
+            if (trail.length) u.push('【你们一路上划的线、说的话】\n' + trail.slice(-24).join('\n'));
+        }
+
+        u.push(fillMacros(promptFor(kind, s), names));
+        return { system: sys.join('\n\n'), user: u.join('\n\n') };
+    }
+
+    /* 模型回话的收尾：去思考块、去整段包着的引号。 */
+    function tidyReply(raw) {
+        var t = String(raw == null ? '' : raw);
+        t = t.replace(/<think(?:ing)?\b[^>]*>[\s\S]*?<\/think(?:ing)?\s*>/gi, '');
+        var close = /<\/think(?:ing)?\s*>/i.exec(t);
+        if (close) t = t.slice(close.index + close[0].length);
+        t = t.replace(/<think(?:ing)?\b[^>]*>[\s\S]*$/i, '');   // 还没写完的思考块，流式途中不露出来
+        t = trim(t);
+        var m = /^[「“"『]([\s\S]*)[」”"』]$/.exec(t);
+        if (m && !/[「“"『」”』]/.test(m[1])) t = trim(m[1]);
+        return t;
+    }
+
+    /* ================================================================
+     * 6. 划线上色、导出（纯函数）
+     * ================================================================ */
+
+    function rangesOf(r, seg) {
+        var out = [];
+        for (var i = 0; i < r.items.length; i++) {
+            var it = r.items[i];
+            if (it.seg !== seg || typeof it.s !== 'number' || typeof it.e !== 'number') continue;
+            if (it.e > it.s) out.push({ s: it.s, e: it.e, id: it.id });
+        }
+        return out;
+    }
+
+    /* 把划线范围画进正文。一个自然段一个块，块上记着它在段内的起始偏移——
+     * 选区换算偏移量靠的就是「块的偏移 + 块内纯文字长度」，所以块里只许有文字和 <mark>。 */
+    function markSegment(text, ranges) {
+        text = String(text == null ? '' : text);
+        var list = (ranges || []).slice().sort(function (a, b) { return a.s - b.s || a.e - b.e; });
+        var flat = [], pos = 0, i;
+        for (i = 0; i < list.length; i++) {
+            var s = clamp(list[i].s, 0, text.length), e = clamp(list[i].e, 0, text.length);
+            if (e <= pos) continue;          // 完全落在上一条划线里
+            if (s < pos) s = pos;            // 交叠的部分归前一条
+            flat.push({ s: s, e: e, id: list[i].id });
+            pos = e;
+        }
+        var paras = text.split('\n'), off = 0, html = '';
+        for (var p = 0; p < paras.length; p++) {
+            var end = off + paras[p].length, at = off, inner = '';
+            for (i = 0; i < flat.length; i++) {
+                if (flat[i].e <= off || flat[i].s >= end) continue;
+                var a = Math.max(flat[i].s, off), b = Math.min(flat[i].e, end);
+                if (b <= a) continue;
+                inner += esc(text.slice(at, a)) + '<mark class="mg-mark" data-id="' + esc(flat[i].id) + '">' + esc(text.slice(a, b)) + '</mark>';
+                at = b;
+            }
+            inner += esc(text.slice(at, end));
+            html += '<div class="mg-p" data-off="' + off + '">' + inner + '</div>';
+            off = end + 1;
+        }
+        return html;
+    }
+
+    function exportMarkdown(readings, names) {
+        names = names || {};
+        var me = names.user || '我', ta = names.companion || '陪读人';
+        var out = [];
+        for (var x = 0; x < readings.length; x++) {
+            var r = readings[x];
+            out.push('# ' + (r.title || '无题'));
+            out.push('');
+            out.push((r.name || '') + ' · #' + r.mes + ' · 读到 ' + (r.cursor + 1) + '/' + r.segs.length + ' 段 · ' + String(r.updated || r.created || '').slice(0, 10));
+            for (var seg = 0; seg < r.segs.length; seg++) {
+                var rows = [];
+                for (var i = 0; i < r.items.length; i++) {
+                    var it = r.items[i];
+                    if (it.seg !== seg || !settled(it)) continue;
+                    if (it.quote) rows.push('> ' + String(it.quote).replace(/\n+/g, '\n> '));
+                    if (it.kind === 'note') rows.push('- **' + ta + ' 批**：' + it.text);
+                    else if (it.kind === 'ta') rows.push('- **' + ta + '**：' + it.text);
+                    else if (it.kind === 'mine') rows.push('- **' + me + ' 批**：' + it.text);
+                    else if (it.kind === 'me' && trim(it.text)) rows.push('- **' + me + '**：' + it.text);
+                }
+                if (!rows.length) continue;
+                out.push('');
+                out.push('## 第 ' + (seg + 1) + ' 段');
+                out.push('');
+                out.push(rows.join('\n'));
+            }
+            if (trim(r.closing)) {
+                out.push('');
+                out.push('## ' + ta + ' 的读后感');
+                out.push('');
+                out.push(r.closing);
+            }
+            out.push('');
+        }
+        return out.join('\n');
+    }
+
+    function countKinds(r) {
+        var n = { hl: 0, note: 0, talk: 0 };
+        for (var i = 0; i < r.items.length; i++) {
+            var it = r.items[i];
+            if (!settled(it)) continue;
+            if (typeof it.s === 'number') n.hl++;
+            if (it.kind === 'note' || it.kind === 'mine') n.note++;
+            else if (it.kind === 'me' || it.kind === 'ta') n.talk++;
+        }
+        return n;
+    }
+
+    /* ================================================================
+     * 7. 连接
+     * ================================================================ */
+
+    function normalizeApiUrl(url) {
+        var base = trim(url).replace(/\/+$/, '');
+        if (/\/chat\/completions$/.test(base)) return base;
+        if (/\/v\d+$/.test(base)) return base + '/chat/completions';
+        return base + '/v1/chat/completions';
+    }
+
+    function modelsUrl(url) {
+        var base = trim(url).replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+        return /\/v\d+$/.test(base) ? base + '/models' : base + '/v1/models';
+    }
+
+    function extractFromJsonText(text) {
+        var data;
+        try { data = JSON.parse(text); } catch (e) { throw new Error('接口返回的不是 JSON：' + clip(text, 80)); }
+        if (data && data.error) throw new Error(trim(data.error.message || data.error) || '接口报错。');
+        var choice = data && data.choices && data.choices[0];
+        var content = choice && choice.message && choice.message.content;
+        if (typeof content === 'string' && trim(content)) return content;
+        throw new Error('模型返回成功，但正文是空的。');
+    }
+
+    function readStream(res, onProgress) {
+        if (!res.body || !res.body.getReader) return res.text().then(extractFromJsonText);
+        var reader = res.body.getReader(), dec = new TextDecoder('utf-8');
+        var buf = '', full = '', raw = '';
+        function eat(line) {
+            line = trim(line);
+            if (line.indexOf('data:') !== 0) return;
+            var data = trim(line.slice(5));
+            if (!data || data === '[DONE]') return;
+            var j;
+            try { j = JSON.parse(data); } catch (e) { return; }
+            if (j && j.error) throw new Error(trim(j.error.message || j.error) || '接口报错。');
+            var ch = j && j.choices && j.choices[0];
+            var piece = ch && ((ch.delta && ch.delta.content) || (ch.message && ch.message.content));
+            if (typeof piece === 'string' && piece) {
+                full += piece;
+                if (onProgress) { try { onProgress(full); } catch (e) { } }
+            }
+        }
+        function pump() {
+            return reader.read().then(function (step) {
+                if (step.done) {
+                    if (buf) eat(buf);
+                    if (trim(full)) return full;
+                    return extractFromJsonText(raw);   // 有的中转不理 stream:true，整包回 JSON
+                }
+                var chunk = dec.decode(step.value, { stream: true });
+                if (raw.length < 200000) raw += chunk;
+                buf += chunk;
+                var lines = buf.split('\n');
+                buf = lines.pop();
+                for (var i = 0; i < lines.length; i++) eat(lines[i]);
+                return pump();
+            });
+        }
+        return pump();
+    }
+
+    function httpHint(status) {
+        if (status === 401 || status === 403) return '密钥不对或没有权限。';
+        if (status === 404) return '地址不对（看看要不要 /v1 结尾）。';
+        if (status === 429) return '限流了，等一会儿再试。';
+        if (status >= 500) return '服务端出错，可能是中转不稳。';
+        return '';
+    }
+
+    var aborter = null;   // 正在飞的那一个请求
+
+    function callStandalone(req, onProgress, api) {
+        if (!trim(api.url)) return Promise.reject(new Error('还没填陪读人的连接地址。到「设置 · 连接」里填。'));
+        if (!trim(api.model)) return Promise.reject(new Error('还没填模型名。到「设置 · 连接」里填。'));
+        var controller = typeof AbortController === 'function' ? new AbortController() : null;
+        aborter = controller;
+        var timeoutMs = clamp(parseInt(api.timeout_s, 10) || 120, 20, 900) * 1000;
+        var timedOut = false;
+        var timer = setTimeout(function () { timedOut = true; if (controller) controller.abort(); }, timeoutMs);
+        return fetch(normalizeApiUrl(api.url), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (api.key || '') },
+            body: JSON.stringify({
+                model: api.model,
+                messages: [
+                    { role: 'system', content: req.system },
+                    { role: 'user', content: req.user }
+                ],
+                max_tokens: clamp(parseInt(api.max_tokens, 10) || 1000, 100, 32000),
+                temperature: api.temperature == null || api.temperature === '' ? 0.9 : Number(api.temperature),
+                stream: true
+            }),
+            signal: controller ? controller.signal : undefined
+        }).then(function (res) {
+            if (!res.ok) {
+                return res.text().then(function (raw) {
+                    throw new Error('HTTP ' + res.status + '：' + httpHint(res.status) + '（' + clip(raw, 120) + '）');
+                });
+            }
+            var type = res.headers && res.headers.get ? String(res.headers.get('content-type') || '') : '';
+            if (/application\/json/i.test(type)) return res.text().then(extractFromJsonText);
+            return readStream(res, onProgress);
+        }).then(function (out) {
+            clearTimeout(timer); aborter = null;
+            return out;
+        }, function (e) {
+            clearTimeout(timer); aborter = null;
+            if (timedOut) throw new Error('等了 ' + Math.round(timeoutMs / 1000) + ' 秒还没写完，先停了。');
+            if (e && e.name === 'AbortError') { var stop = new Error('停了。'); stop.code = 'STOPPED'; throw stop; }
+            if (e && /Failed to fetch|NetworkError|Load failed/i.test(String(e.message))) {
+                throw new Error('连不上这个地址（网络不通，或对方不允许浏览器直连）。可以改勾「用酒馆当前连接」。');
+            }
+            throw e;
+        });
+    }
+
+    function callTavern(req) {
+        var c = ctx();
+        if (typeof c.generateRaw !== 'function') {
+            return Promise.reject(new Error('这个酒馆版本没有 generateRaw，请改填独立连接。'));
+        }
+        return Promise.resolve().then(function () {
+            return c.generateRaw({ prompt: req.user, systemPrompt: req.system });
+        }).then(function (out) {
+            if (trim(out)) return String(out);
+            throw new Error('酒馆连接返回是空的。');
+        });
+    }
+
+    var lastRequest = null;   // 「幕后」里给人看的：最近一次发给陪读人的原文
+
+    function callModel(kind, req, onProgress) {
+        var s = settings();
+        lastRequest = { kind: kind, at: nowIso(), system: req.system, user: req.user };
+        if (s.api.use_tavern) return callTavern(req);
+        return callStandalone(req, onProgress, s.api);
+    }
+
+    function fetchModelList(api) {
+        if (!trim(api.url)) return Promise.reject(new Error('先填地址。'));
+        return fetch(modelsUrl(api.url), { method: 'GET', headers: { 'Authorization': 'Bearer ' + (api.key || '') } })
+            .then(function (res) {
+                if (!res.ok) return res.text().then(function (raw) { throw new Error('HTTP ' + res.status + '：' + httpHint(res.status) + '（' + clip(raw, 80) + '）'); });
+                return res.json();
+            }).then(function (data) {
+                var rows = isArray(data && data.data) ? data.data : (isArray(data) ? data : []);
+                var ids = [];
+                for (var i = 0; i < rows.length; i++) {
+                    var id = trim(rows[i] && (rows[i].id || rows[i].model || rows[i].name));
+                    if (id) ids.push(id);
+                }
+                if (!ids.length) throw new Error('接口通了，但没有返回模型列表。');
+                return ids.sort();
+            });
+    }
+
+    /* ================================================================
+     * 8. 共读动作
+     * ================================================================ */
+
+    var cur = null;          // 摊开的这一篇
+    var focusSeg = 0;        // 你正要在哪一段边上说话
+    var quote = null;        // 夹在输入框上的引文 { seg, s, e, quote }
+    var pendingSel = null;   // 刚选中、还没决定怎么用的一段文字
+    var tab = 'read';
+    var notesScope = 'this';
+
+    /* 请求排队：一次只飞一个。停 = epoch 加一，排着的全部作废。 */
+    var chain = Promise.resolve();
+    var busy = 0;
+    var epoch = 0;
+
+    function enqueue(job) {
+        var mine = epoch;
+        busy++;
+        syncBusy();
+        chain = chain.then(function () {
+            if (mine !== epoch) return null;
+            return job(function alive() { return mine === epoch; });
+        }).then(null, function () { }).then(function () {
+            busy = Math.max(0, busy - 1);
+            syncBusy();
+        });
+        return chain;
+    }
+
+    function stopAll(quiet) {
+        epoch++;
+        try { if (aborter) aborter.abort(); } catch (e) { }
+        var books = [];
+        try { var b = getBook(false); if (b) books = b.readings; } catch (e) { }
+        for (var x = 0; x < books.length; x++) {
+            var r = books[x], keep = [];
+            for (var i = 0; i < r.items.length; i++) {
+                var it = r.items[i];
+                if (it.pending) {
+                    delete it.pending;
+                    if (!trim(it.text)) continue;   // 一个字没写出来的，撤掉
+                }
+                keep.push(it);
+            }
+            r.items = keep;
+            delete r.closing_pending;
+        }
+        if (!quiet) { saveBook(); render(); }
+    }
+
+    function names(r) {
+        var c = ctx(), s = settings();
+        return {
+            user: trim(c.name1) || '你',
+            char: trim(r && r.name) || trim(c.name2) || '角色',
+            companion: trim(s.companion) || '陪读人'
+        };
+    }
+
+    function taLabel() {
+        var n = trim(settings().companion);
+        return n && n.length <= 4 && n !== '陪读人' ? n : 'TA';
+    }
+
+    /* 「问 TA」「请 TA」：中文名字前不留空格，TA 前留一个 */
+    function taVerb(verb) {
+        var n = taLabel();
+        return verb + (n === 'TA' ? ' TA' : n);
+    }
+
+    function bodyOf(msg) {
+        var s = settings();
+        var raw = (msg && msg.extra && typeof msg.extra.display_text === 'string' && trim(msg.extra.display_text)) ? msg.extra.display_text : (msg && msg.mes);
+        return cleanBody(raw, { body_tag: s.body_tag, drop_tags: s.drop_tags, drop_code: s.drop_code });
+    }
+
+    /* 前情：这一篇之前的几层楼。只用来交代来龙去脉，和「读到哪」无关。 */
+    function priorFloors(r) {
+        var s = settings(), n = clamp(parseInt(s.prior_floors, 10) || 0, 0, 20), out = [];
+        if (!n) return out;
+        var chat = ctx().chat || [];
+        for (var i = Math.min(r.mes, chat.length) - 1; i >= 0 && out.length < n; i--) {
+            var m = chat[i];
+            if (!m || m.is_system) continue;
+            var t = bodyOf(m);
+            if (!t) continue;
+            out.unshift((m.name || (m.is_user ? '用户' : '角色')) + '：' + clipTail(t, 1200));
+        }
+        return out;
+    }
+
+    function memoryOf(r) {
+        var book = getBook(false), out = [];
+        if (!book) return out;
+        for (var i = 0; i < book.readings.length; i++) {
+            var o = book.readings[i];
+            if (o === r || !trim(o.closing)) continue;
+            out.push('· 《' + (o.title || '无题') + '》：' + clip(o.closing, 200));
+        }
+        return out.slice(-3);
+    }
+
+    function requestOpts(r, extra) {
+        var o = { settings: settings(), names: names(r), prior: priorFloors(r), memory: memoryOf(r) };
+        for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) o[k] = extra[k];
+        return o;
+    }
+
+    function findItem(r, id) {
+        for (var i = 0; i < r.items.length; i++) if (r.items[i].id === id) return r.items[i];
+        return null;
+    }
+
+    function touch(r) { r.updated = nowIso(); saveBook(); }
+
+    /* 让陪读人往一条页边条目里写字。item 已经在账本里占好位置了。 */
+    function writeInto(r, item, kind, buildOpts) {
+        var token = chatToken();
+        item.pending = true;
+        delete item.error;
+        enqueue(function (alive) {
+            var req = buildRequest(kind, r, requestOpts(r, buildOpts()));
+            return callModel(kind, req, function (full) {
+                if (!alive()) return;
+                item.text = tidyReply(full);
+                patchItemText(item);
+            }).then(function (out) {
+                if (!alive() || (token && chatToken() !== token)) return;
+                item.text = tidyReply(out);
+                delete item.pending;
+                item.at = nowIso();
+                touch(r);
+                render();
+            }, function (e) {
+                if (!alive()) return;
+                delete item.pending;
+                if (e && e.code === 'STOPPED') { if (!trim(item.text)) dropItem(r, item.id); }
+                else item.error = trim(e && e.message || e) || '没写成。';
+                render();
+            });
+        });
+    }
+
+    function dropItem(r, id) {
+        for (var i = 0; i < r.items.length; i++) {
+            if (r.items[i].id === id) { r.items.splice(i, 1); return true; }
+        }
+        return false;
+    }
+
+    function requestNote(r, seg, from) {
+        var item = { id: uid('n'), seg: seg, kind: 'note', text: '', from: from, at: nowIso() };
+        r.items.push(item);
+        writeInto(r, item, 'note', function () { return { seg: seg, from: from, skip: item.id }; });
+        return item;
+    }
+
+    function ask(r, seg, say, q) {
+        var me = { id: uid('m'), seg: seg, kind: 'me', text: trim(say), at: nowIso() };
+        if (q) { me.quote = q.quote; me.s = q.s; me.e = q.e; }
+        r.items.push(me);
+        var reply = { id: uid('t'), seg: seg, kind: 'ta', text: '', re: me.id, at: nowIso() };
+        r.items.push(reply);
+        touch(r);
+        writeInto(r, reply, 'ask', function () { return { seg: seg, me: me, skip: reply.id }; });
+    }
+
+    function addMine(r, seg, text, q) {
+        var it = { id: uid('w'), seg: seg, kind: 'mine', text: trim(text), at: nowIso() };
+        if (q) { it.quote = q.quote; it.s = q.s; it.e = q.e; }
+        r.items.push(it);
+        touch(r);
+    }
+
+    function addHighlight(r, sel) {
+        r.items.push({ id: uid('h'), seg: sel.seg, kind: 'hl', text: '', quote: sel.quote, s: sel.s, e: sel.e, at: nowIso() });
+        touch(r);
+    }
+
+    function regen(r, item) {
+        if (item.pending) return;
+        item.text = '';
+        if (item.kind === 'note') {
+            writeInto(r, item, 'note', function () { return { seg: item.seg, from: item.from == null ? item.seg : item.from, skip: item.id }; });
+        } else if (item.kind === 'ta') {
+            var me = findItem(r, item.re);
+            writeInto(r, item, 'ask', function () { return { seg: item.seg, me: me, skip: item.id }; });
+        }
+        render();
+    }
+
+    function requestClosing(r) {
+        if (r.closing_pending) return;
+        var token = chatToken();
+        r.closing_pending = true;
+        delete r.closing_error;
+        var before = r.closing;
+        r.closing = '';
+        enqueue(function (alive) {
+            var req = buildRequest('closing', r, requestOpts(r, {}));
+            return callModel('closing', req, function (full) {
+                if (!alive()) return;
+                r.closing = tidyReply(full);
+                $('#mg_closing_text').text(r.closing);
+            }).then(function (out) {
+                if (!alive() || (token && chatToken() !== token)) return;
+                r.closing = tidyReply(out);
+                delete r.closing_pending;
+                touch(r);
+                render();
+            }, function (e) {
+                if (!alive()) return;
+                delete r.closing_pending;
+                if (!trim(r.closing)) r.closing = before;
+                if (!(e && e.code === 'STOPPED')) r.closing_error = trim(e && e.message || e) || '没写成。';
+                render();
+            });
+        });
+        render();
+    }
+
+    function turnTo(r, to) {
+        to = clamp(to, 0, r.segs.length - 1);
+        if (to <= r.cursor) return;
+        var from = r.cursor + 1;
+        r.cursor = to;
+        focusSeg = to;
+        quote = null;
+        touch(r);
+        if (settings().auto_note) requestNote(r, to, from);
+        render();
+        scrollToSeg(from);
+    }
+
+    function openMessage(mesId) {
+        var c = ctx();
+        var chat = c.chat || [];
+        var msg = chat[mesId];
+        if (!msg) { toast('没找到这一楼。', 'warning'); return; }
+        var text = bodyOf(msg);
+        if (!text) { toast('这一楼洗完没有正文可读（可能全是状态栏或思考块）。', 'warning'); return; }
+        var book = getBook(true);
+        if (!book) { toast('先打开一个聊天。', 'warning'); return; }
+        var key = textKey(text), r = null, i;
+        for (i = 0; i < book.readings.length; i++) if (book.readings[i].key === key) r = book.readings[i];
+        var fresh = !r;
+        if (fresh) {
+            r = {
+                key: key, mes: mesId, swipe: msg.swipe_id || 0, name: trim(msg.name) || trim(c.name2) || '角色',
+                title: titleOf(text), segs: splitSegments(text, settings().seg_size),
+                cursor: 0, items: [], closing: '', created: nowIso(), updated: nowIso()
+            };
+            book.readings.push(r);
+            saveBook();
+        } else {
+            r.mes = mesId;   // 楼层号可能因为删楼变了，跟着现场走
+        }
+        cur = r;
+        focusSeg = r.cursor;
+        quote = null;
+        tab = 'read';
+        showPanel();
+        if (fresh && settings().auto_note) requestNote(r, 0, 0);
+        render();
+        scrollToSeg(r.cursor);
+    }
+
+    function latestReplyId() {
+        var chat = ctx().chat || [];
+        for (var i = chat.length - 1; i >= 0; i--) {
+            if (chat[i] && !chat[i].is_user && !chat[i].is_system && trim(chat[i].mes)) return i;
+        }
+        return -1;
+    }
+
+    function openLatest() {
+        var id = latestReplyId();
+        if (id < 0) { toast('这个聊天里还没有可以读的回复。', 'warning'); tab = 'shelf'; showPanel(); render(); return; }
+        openMessage(id);
+    }
+
+    /* ================================================================
+     * 9. 面板
+     * ================================================================ */
+
+    function panelHtml() {
+        return '' +
+            '<div id="mg_backdrop" class="mg-backdrop" style="display:none"></div>' +
+            '<div id="' + PANEL_ID + '" class="mg-panel" style="display:none" role="dialog" aria-label="页边共读">' +
+            '  <div class="mg-head">' +
+            '    <button type="button" class="mg-x" data-act="close" aria-label="合上">✕</button>' +
+            '    <div class="mg-title"><span class="mg-title-a">页边</span><span id="mg_title_b" class="mg-title-b"></span></div>' +
+            '    <div class="mg-tabs" role="tablist">' +
+            '      <button type="button" class="mg-tab" role="tab" data-tab="read">读</button>' +
+            '      <button type="button" class="mg-tab" role="tab" data-tab="shelf">书架</button>' +
+            '      <button type="button" class="mg-tab" role="tab" data-tab="notes">笔记</button>' +
+            '      <button type="button" class="mg-tab" role="tab" data-tab="conf">设置</button>' +
+            '    </div>' +
+            '  </div>' +
+            '  <div class="mg-prog"><div id="mg_prog_bar" class="mg-prog-bar"></div></div>' +
+            '  <div id="mg_body" class="mg-body"></div>' +
+            '  <div id="mg_foot" class="mg-foot"></div>' +
+            '</div>';
+    }
+
+    function mountPanel() {
+        if (document.getElementById(PANEL_ID)) return true;
+        if (!document.body || typeof $ !== 'function') return false;
+        $(document.body).append(panelHtml());
+        bindPanel();
+        return true;
+    }
+
+    function applyLook() {
+        var s = settings();
+        var $p = $('#' + PANEL_ID);
+        $p.toggleClass('mg-night', s.theme === 'night');
+        $p[0].style.setProperty('--mg-fs', clamp(parseInt(s.font_size, 10) || 17, 13, 26) + 'px');
+    }
+
+    function showPanel() {
+        if (!mountPanel()) return;
+        applyLook();
+        $('#mg_backdrop').show();
+        $('#' + PANEL_ID).show();
+    }
+
+    function hidePanel() {
+        $('#mg_backdrop').hide();
+        $('#' + PANEL_ID).hide();
+    }
+
+    function panelOpen() { return $('#' + PANEL_ID).is(':visible'); }
+
+    function syncBusy() {
+        if (!HAS_DOM || typeof $ !== 'function') return;
+        var on = busy > 0;
+        $('#mg_busy').prop('hidden', !on);
+        $('#' + PANEL_ID).toggleClass('is-busy', on);
+    }
+
+    function who(it, nm) {
+        if (it.kind === 'note') return nm.companion + ' · 批';
+        if (it.kind === 'ta') return nm.companion;
+        if (it.kind === 'mine') return nm.user + ' · 批';
+        if (it.kind === 'me') return nm.user;
+        return nm.user + ' · 划线';
+    }
+
+    function itemHtml(it, nm) {
+        var cls = 'mg-it mg-it-' + it.kind + (it.pending ? ' is-pending' : '') + (it.error ? ' is-error' : '');
+        var html = '<div class="' + cls + '" data-item="' + esc(it.id) + '">';
+        html += '<div class="mg-it-who">' + esc(who(it, nm)) + '</div>';
+        if (it.quote) html += '<div class="mg-it-quote" data-act="flash" data-id="' + esc(it.id) + '">' + esc(clip(it.quote, 140)) + '</div>';
+        if (it.kind !== 'hl' && (trim(it.text) || it.pending)) {
+            html += '<div class="mg-it-text">' + esc(it.text) + '</div>';
+        }
+        if (it.pending && !trim(it.text)) html += '<div class="mg-it-wait">正在写…</div>';
+        if (it.error) html += '<div class="mg-it-err">没写成：' + esc(it.error) + '</div>';
+        html += '<div class="mg-it-tools">';
+        if ((it.kind === 'note' || it.kind === 'ta') && !it.pending) {
+            html += '<button type="button" class="mg-tool" data-act="regen" data-id="' + esc(it.id) + '">' + (it.error ? '再试一次' : '重写') + '</button>';
+        }
+        if (!it.pending) html += '<button type="button" class="mg-tool" data-act="del" data-id="' + esc(it.id) + '" aria-label="删掉这一条">删</button>';
+        html += '</div></div>';
+        return html;
+    }
+
+    function segHtml(r, i, nm) {
+        var html = '<div class="mg-seg' + (i === r.cursor ? ' is-cur' : '') + (i === focusSeg ? ' is-focus' : '') + '" data-seg="' + i + '">';
+        html += '<div class="mg-seg-main"><div class="mg-seg-no">' + (i + 1) + '</div>';
+        html += '<div class="mg-seg-text" data-seg="' + i + '">' + markSegment(r.segs[i], rangesOf(r, i)) + '</div></div>';
+        html += '<div class="mg-margin">';
+        for (var k = 0; k < r.items.length; k++) if (r.items[k].seg === i) html += itemHtml(r.items[k], nm);
+        if (i !== focusSeg) html += '<button type="button" class="mg-here" data-act="focus" data-seg="' + i + '">在这段边上说</button>';
+        html += '</div></div>';
+        return html;
+    }
+
+    function readHtml() {
+        var r = cur;
+        if (!r) {
+            return '<div class="mg-empty">' +
+                '<div class="mg-empty-t">还没摊开哪一篇</div>' +
+                '<div class="mg-empty-d">在酒馆任意一条回复的「···」里点 <span class="fa-solid fa-book-open"></span>，那一篇就会摊开在这里。</div>' +
+                '<button type="button" class="mg-btn mg-primary" data-act="latest">读最新一篇回复</button>' +
+                '</div>';
+        }
+        var nm = names(r), last = r.segs.length - 1, i;
+        var html = '<div class="mg-page">';
+        html += '<div class="mg-meta">' + esc(r.name) + ' · #' + r.mes + ' · 共 ' + r.segs.length + ' 段，约 ' + totalChars(r.segs, 0, last) + ' 字</div>';
+        for (i = 0; i <= r.cursor; i++) html += segHtml(r, i, nm);
+        if (r.cursor < last) {
+            html += '<div class="mg-turn">' +
+                '<button type="button" class="mg-btn mg-primary mg-next" data-act="next">翻到下一段</button>' +
+                '<div class="mg-turn-d">后面还有 ' + (last - r.cursor) + ' 段，约 ' + totalChars(r.segs, r.cursor + 1, last) + ' 字。' +
+                '<button type="button" class="mg-link" data-act="end">一口气翻到底</button></div>' +
+                '</div>';
+        } else {
+            html += '<div class="mg-end"><div class="mg-end-t">这一篇读完了</div>';
+            if (trim(r.closing) || r.closing_pending) {
+                html += '<div class="mg-closing' + (r.closing_pending ? ' is-pending' : '') + '">' +
+                    '<div class="mg-it-who">' + esc(nm.companion) + ' · 读后感</div>' +
+                    '<div id="mg_closing_text" class="mg-it-text">' + esc(r.closing) + '</div>' +
+                    (r.closing_pending && !trim(r.closing) ? '<div class="mg-it-wait">正在写…</div>' : '') +
+                    '</div>';
+            }
+            if (r.closing_error) html += '<div class="mg-it-err">没写成：' + esc(r.closing_error) + '</div>';
+            if (!r.closing_pending) {
+                html += '<button type="button" class="mg-btn" data-act="closing">' + (trim(r.closing) ? '重写读后感' : esc(taVerb('请')) + ' 写读后感') + '</button>';
+            }
+            html += '</div>';
+        }
+        html += '</div>';
+        return html;
+    }
+
+    function shelfHtml() {
+        var book = null;
+        try { book = getBook(false); } catch (e) { }
+        var html = '<div class="mg-sheet">';
+        html += '<div class="mg-row"><button type="button" class="mg-btn mg-primary" data-act="latest">读最新一篇回复</button></div>';
+        if (!book || !book.readings.length) {
+            html += '<div class="mg-empty-d">这个聊天里还没读过什么。读过的每一篇都会留在这儿，连同你们的划线和批注。</div></div>';
+            return html;
+        }
+        for (var i = book.readings.length - 1; i >= 0; i--) {
+            var r = book.readings[i], n = countKinds(r);
+            html += '<div class="mg-book' + (r === cur ? ' is-cur' : '') + '">' +
+                '<div class="mg-book-t">' + esc(r.title || '无题') + '</div>' +
+                '<div class="mg-book-d">' + esc(r.name) + ' · #' + r.mes + ' · 读到 ' + (r.cursor + 1) + '/' + r.segs.length + ' 段' +
+                ' · 划线 ' + n.hl + ' · 批注 ' + n.note + ' · 对话 ' + n.talk + (trim(r.closing) ? ' · 有读后感' : '') + '</div>' +
+                '<div class="mg-book-bar"><div class="mg-book-fill" style="width:' + Math.round((r.cursor + 1) / r.segs.length * 100) + '%"></div></div>' +
+                '<div class="mg-row">' +
+                '<button type="button" class="mg-btn" data-act="resume" data-i="' + i + '">' + (r.cursor >= r.segs.length - 1 ? '翻开' : '接着读') + '</button>' +
+                '<button type="button" class="mg-link mg-danger" data-act="drop" data-i="' + i + '">从书架拿掉</button>' +
+                '</div></div>';
+        }
+        html += '</div>';
+        return html;
+    }
+
+    function notesHtml() {
+        var book = null;
+        try { book = getBook(false); } catch (e) { }
+        var list = [];
+        if (notesScope === 'this') { if (cur) list = [cur]; }
+        else if (book) list = book.readings.slice();
+        var html = '<div class="mg-sheet">';
+        html += '<div class="mg-row">' +
+            '<button type="button" class="mg-chip' + (notesScope === 'this' ? ' is-on' : '') + '" data-act="scope" data-v="this">这一篇</button>' +
+            '<button type="button" class="mg-chip' + (notesScope === 'all' ? ' is-on' : '') + '" data-act="scope" data-v="all">这个聊天全部</button>' +
+            '<span class="mg-grow"></span>' +
+            '<button type="button" class="mg-btn" data-act="copy-md">复制</button>' +
+            '<button type="button" class="mg-btn" data-act="save-md">存成 .md</button>' +
+            '</div>';
+        var md = list.length ? exportMarkdown(list, names(cur)) : '';
+        var has = false;
+        for (var i = 0; i < list.length; i++) {
+            var n = countKinds(list[i]);
+            if (n.hl || n.note || n.talk || trim(list[i].closing)) has = true;
+        }
+        if (!has) html += '<div class="mg-empty-d">' + (notesScope === 'this' && !cur ? '还没摊开哪一篇。' : '还没有划线和批注。读的时候选中一句话，底下会出现「划线」和「问」。') + '</div>';
+        else html += '<pre class="mg-md">' + esc(md) + '</pre>';
+        html += '</div>';
+        return html;
+    }
+
+    function field(label, inner, hint) {
+        return '<label class="mg-field"><span class="mg-field-l">' + label + '</span>' + inner +
+            (hint ? '<span class="mg-field-h">' + hint + '</span>' : '') + '</label>';
+    }
+
+    function confHtml() {
+        var s = settings(), a = s.api;
+        var html = '<div class="mg-sheet mg-conf">';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">陪读人</div>';
+        html += field('名字', '<input type="text" data-set="companion" value="' + esc(s.companion) + '" maxlength="12">');
+        html += field('是个什么样的人', '<textarea data-set="persona" rows="5">' + esc(s.persona) + '</textarea>',
+            '可以写 {{user}}（你）、{{char}}（写这篇回复的角色）、{{companion}}（陪读人的名字）。「后面还没翻开」这类规矩由页边自己加，不用写。');
+        html += '<div class="mg-row"><button type="button" class="mg-link" data-act="persona-reset">恢复默认人设</button></div></div>';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">连接</div>';
+        html += '<div class="mg-sec-d">陪读人用自己的连接，不走你和角色聊天的那条线。</div>';
+        html += '<label class="mg-check"><input type="checkbox" data-set="api.use_tavern"' + (a.use_tavern ? ' checked' : '') + '><span>用酒馆当前连接（不流式，省得另填）</span></label>';
+        html += '<div class="mg-api' + (a.use_tavern ? ' is-off' : '') + '">';
+        html += field('地址', '<input type="text" data-set="api.url" value="' + esc(a.url) + '" placeholder="https://api.example.com/v1" autocomplete="off" autocapitalize="off" spellcheck="false">');
+        html += field('密钥', '<input type="password" data-set="api.key" value="' + esc(a.key) + '" autocomplete="off">', '和酒馆的其它扩展设置一样，明文存在你自己的酒馆设置里。');
+        html += field('模型', '<input type="text" data-set="api.model" value="' + esc(a.model) + '" list="mg_models" autocomplete="off" autocapitalize="off" spellcheck="false"><datalist id="mg_models"></datalist>');
+        html += '<div class="mg-row">' +
+            '<button type="button" class="mg-btn" data-act="models">拉模型列表</button>' +
+            '<button type="button" class="mg-btn" data-act="test">测试</button>' +
+            '<span id="mg_conn_msg" class="mg-msg"></span></div>';
+        html += '<div class="mg-pair">' +
+            field('最长回复（token）', '<input type="number" inputmode="numeric" data-set="api.max_tokens" value="' + esc(a.max_tokens) + '" min="100" max="32000">') +
+            field('温度', '<input type="number" inputmode="decimal" data-set="api.temperature" value="' + esc(a.temperature) + '" min="0" max="2" step="0.1">') +
+            '</div>';
+        html += '</div>';
+        if (a.use_tavern) html += '<div class="mg-row"><button type="button" class="mg-btn" data-act="test">测试</button><span id="mg_conn_msg" class="mg-msg"></span></div>';
+        html += '</div>';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">怎么读</div>';
+        html += field('每段大约多少字', '<input type="number" inputmode="numeric" data-set="seg_size" value="' + esc(s.seg_size) + '" min="80" max="4000" step="20">', '只影响之后新摊开的篇目，读到一半的不重切。');
+        html += '<label class="mg-check"><input type="checkbox" data-set="auto_note"' + (s.auto_note ? ' checked' : '') + '><span>每翻一段，陪读人自己在页边批一句</span></label>';
+        html += field('前情带几层楼', '<input type="number" inputmode="numeric" data-set="prior_floors" value="' + esc(s.prior_floors) + '" min="0" max="20">', '这一篇之前的几层楼，让陪读人知道来龙去脉。0 = 不带。');
+        html += field('已读正文最多带多少字', '<input type="number" inputmode="numeric" data-set="read_budget" value="' + esc(s.read_budget) + '" min="500" max="60000" step="500">', '超过时只带离现在最近的部分。');
+        html += '</div>';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">正文怎么取</div>';
+        html += field('正文标签', '<input type="text" data-set="body_tag" value="' + esc(s.body_tag) + '" placeholder="留空 = 整条回复" autocapitalize="off" spellcheck="false">', '预设把正文包在 &lt;content&gt; 之类的标签里时，填标签名，就只读里面的。');
+        html += field('连内容一起剔掉的标签', '<input type="text" data-set="drop_tags" value="' + esc(s.drop_tags) + '" autocapitalize="off" spellcheck="false">', '逗号分开。思考块、折叠的状态栏一般在这里。');
+        html += '<label class="mg-check"><input type="checkbox" data-set="drop_code"' + (s.drop_code ? ' checked' : '') + '><span>剔掉 ``` 代码块（多半是状态栏）</span></label>';
+        html += '</div>';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">样子</div>';
+        html += '<div class="mg-row">' +
+            '<button type="button" class="mg-chip' + (s.theme !== 'night' ? ' is-on' : '') + '" data-act="theme" data-v="paper">纸</button>' +
+            '<button type="button" class="mg-chip' + (s.theme === 'night' ? ' is-on' : '') + '" data-act="theme" data-v="night">夜</button>' +
+            '</div>';
+        html += field('正文字号', '<input type="number" inputmode="numeric" data-set="font_size" value="' + esc(s.font_size) + '" min="13" max="26">');
+        html += '<label class="mg-check"><input type="checkbox" data-set="show_button"' + (s.show_button ? ' checked' : '') + '><span>在每条消息上显示共读按钮</span></label>';
+        html += '</div>';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">三句交代</div>';
+        html += '<div class="mg-sec-d">每次请陪读人动笔时，最后跟的那句话。留空 = 用默认。</div>';
+        html += field('翻页批注', '<textarea data-set="prompts.note" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.note) + '">' + esc(s.prompts.note) + '</textarea>');
+        html += field('回你的话', '<textarea data-set="prompts.ask" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.ask) + '">' + esc(s.prompts.ask) + '</textarea>');
+        html += field('读后感', '<textarea data-set="prompts.closing" rows="3" placeholder="' + esc(DEFAULT_PROMPTS.closing) + '">' + esc(s.prompts.closing) + '</textarea>');
+        html += '</div>';
+
+        html += '<div class="mg-sec"><div class="mg-sec-t">幕后</div>';
+        html += '<div class="mg-sec-d">最近一次发给陪读人的原文，一字不差。它看得到的就是这些。</div>';
+        if (lastRequest) {
+            html += '<div class="mg-sec-d">' + esc({ note: '翻页批注', ask: '回话', closing: '读后感', test: '测试' }[lastRequest.kind] || lastRequest.kind) + ' · ' + esc(lastRequest.at.slice(11, 19)) + '</div>';
+            html += '<pre class="mg-md">' + esc('〔系统〕\n' + lastRequest.system + '\n\n〔正文〕\n' + lastRequest.user) + '</pre>';
+        } else {
+            html += '<div class="mg-empty-d">这次打开酒馆之后还没发过。</div>';
+        }
+        html += '</div>';
+
+        html += '<div class="mg-ver">页边 Marginalia v' + VERSION + '</div>';
+        html += '</div>';
+        return html;
+    }
+
+    function footHtml() {
+        var ta = esc(taLabel());
+        return '' +
+            '<div id="mg_busy" class="mg-busy"' + (busy > 0 ? '' : ' hidden') + '><span class="mg-busy-dot"></span><span>' + ta + ' 正在写…</span><button type="button" class="mg-link" data-act="stop">停</button></div>' +
+            '<div id="mg_selbar" class="mg-selbar" hidden>' +
+            '  <div id="mg_selq" class="mg-selq"></div>' +
+            '  <div class="mg-row">' +
+            '    <button type="button" class="mg-btn" data-act="hl">划线</button>' +
+            '    <button type="button" class="mg-btn mg-primary" data-act="ask-sel">' + esc(taVerb('问')) + '</button>' +
+            '    <button type="button" class="mg-btn" data-act="to-chat">引到聊天框</button>' +
+            '  </div>' +
+            '</div>' +
+            '<div id="mg_quote" class="mg-quote" hidden><div id="mg_quote_t" class="mg-quote-t"></div><button type="button" class="mg-link" data-act="unquote" aria-label="不引这句了">✕</button></div>' +
+            '<div class="mg-compose">' +
+            '  <textarea id="mg_input" rows="1" placeholder=""></textarea>' +
+            '  <button type="button" class="mg-btn" data-act="mine">记一笔</button>' +
+            '  <button type="button" class="mg-btn mg-primary" data-act="send">' + esc(taVerb('问')) + '</button>' +
+            '</div>';
+    }
+
+    function syncFoot() {
+        var $q = $('#mg_quote');
+        if (!$q.length) return;
+        if (quote) { $('#mg_quote_t').text(clip(quote.quote, 90)); $q.prop('hidden', false); }
+        else $q.prop('hidden', true);
+        var $s = $('#mg_selbar');
+        if (pendingSel) { $('#mg_selq').text(clip(pendingSel.quote, 60)); $s.prop('hidden', false); }
+        else $s.prop('hidden', true);
+        $('#mg_input').attr('placeholder', cur ? ('说在第 ' + (focusSeg + 1) + ' 段边上…') : '');
+    }
+
+    function render() {
+        if (!HAS_DOM || !document.getElementById(PANEL_ID)) return;
+        var $p = $('#' + PANEL_ID), $b = $('#mg_body');
+        var keepScroll = $b.scrollTop();
+        var draft = $('#mg_input').val() || '';
+        $p.find('.mg-tab').each(function () {
+            var on = $(this).attr('data-tab') === tab;
+            $(this).toggleClass('is-on', on).attr('aria-selected', on ? 'true' : 'false');
+        });
+        $('#mg_title_b').text(cur ? (cur.title || '') : '');
+        $('#mg_prog_bar').css('width', cur ? (Math.round((cur.cursor + 1) / cur.segs.length * 100) + '%') : '0%');
+        $p.attr('data-tab', tab);
+        if (tab === 'read') $b.html(readHtml());
+        else if (tab === 'shelf') $b.html(shelfHtml());
+        else if (tab === 'notes') $b.html(notesHtml());
+        else $b.html(confHtml());
+        if (tab === 'read' && cur) {
+            $('#mg_foot').html(footHtml()).show();
+            $('#mg_input').val(draft);
+            growInput();
+            syncFoot();
+        } else {
+            $('#mg_foot').empty().hide();
+        }
+        $b.scrollTop(keepScroll);
+        syncBusy();
+    }
+
+    function patchItemText(item) {
+        var el = document.querySelector('#' + PANEL_ID + ' [data-item="' + item.id + '"]');
+        if (!el) return;
+        var t = el.querySelector('.mg-it-text');
+        if (!t) { render(); return; }
+        t.textContent = item.text;
+        var w = el.querySelector('.mg-it-wait');
+        if (w && trim(item.text)) w.parentNode.removeChild(w);
+    }
+
+    function scrollToSeg(i) {
+        setTimeout(function () {
+            var body = document.getElementById('mg_body');
+            var el = body && body.querySelector('.mg-seg[data-seg="' + i + '"]');
+            if (!el) return;
+            var top = i <= 0 ? 0 : el.offsetTop - 12;
+            try { body.scrollTo({ top: top, behavior: 'smooth' }); } catch (e) { body.scrollTop = top; }
+        }, 30);
+    }
+
+    function growInput() {
+        var el = document.getElementById('mg_input');
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = Math.min(el.scrollHeight, 140) + 'px';
+    }
+
+    /* 选区 → 段内偏移。见 markSegment：自然段块的 data-off + 块内到选区端点的纯文字长度。 */
+    function offsetIn(host, node, offset, text) {
+        var el = node && node.nodeType === 1 ? node : (node && node.parentNode);
+        var p = el && el.closest ? el.closest('.mg-p') : null;
+        if (p && host.contains(p)) {
+            var pre = document.createRange();
+            pre.selectNodeContents(p);
+            pre.setEnd(node, offset);
+            return (parseInt(p.getAttribute('data-off'), 10) || 0) + pre.toString().length;
+        }
+        if (node === host) {   // 端点落在段落之间（比如三击选中）
+            var kid = host.children[offset];
+            return kid ? (parseInt(kid.getAttribute('data-off'), 10) || 0) : text.length;
+        }
+        return null;
+    }
+
+    function readSelection() {
+        if (!cur || tab !== 'read') return null;
+        var sel = window.getSelection ? window.getSelection() : null;
+        if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+        var range = sel.getRangeAt(0);
+        function hostOf(node) {
+            var el = node && node.nodeType === 1 ? node : (node && node.parentNode);
+            return el && el.closest ? el.closest('#' + PANEL_ID + ' .mg-seg-text') : null;
+        }
+        var host = hostOf(range.startContainer);
+        if (!host) return null;
+        var seg = parseInt(host.getAttribute('data-seg'), 10);
+        var text = cur.segs[seg];
+        if (typeof text !== 'string') return null;
+        var s = offsetIn(host, range.startContainer, range.startOffset, text);
+        var e = hostOf(range.endContainer) === host ? offsetIn(host, range.endContainer, range.endOffset, text) : text.length;   // 选过了段尾：截到本段为止
+        if (s === null || e === null) return null;
+        while (s < e && /\s/.test(text.charAt(s))) s++;
+        while (e > s && /\s/.test(text.charAt(e - 1))) e--;
+        if (e <= s) return null;
+        return { seg: seg, s: s, e: e, quote: text.slice(s, e) };
+    }
+
+    function clearSelection() {
+        pendingSel = null;
+        try { window.getSelection().removeAllRanges(); } catch (e) { }
+    }
+
+    function flashItem(id) {
+        var el = document.querySelector('#' + PANEL_ID + ' [data-item="' + id + '"]');
+        if (!el) return;
+        try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { }
+        el.classList.remove('is-flash');
+        void el.offsetWidth;
+        el.classList.add('is-flash');
+    }
+
+    function setPath(obj, path, value) {
+        var parts = path.split('.');
+        for (var i = 0; i < parts.length - 1; i++) obj = obj[parts[i]];
+        obj[parts[parts.length - 1]] = value;
+    }
+
+    function copyText(text) {
+        function fallback() {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { }
+            document.body.removeChild(ta);
+            return ok ? Promise.resolve() : Promise.reject(new Error('复制不了'));
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(null, fallback);
+        return fallback();
+    }
+
+    function notesList() {
+        if (notesScope === 'this') return cur ? [cur] : [];
+        var book = getBook(false);
+        return book ? book.readings.slice() : [];
+    }
+
+    function testConnection() {
+        var $m = $('#mg_conn_msg').text('正在试…').removeClass('is-ok is-bad');
+        var s = settings();
+        var req = {
+            system: fillMacros(trim(s.persona) || DEFAULT_PERSONA, names(null)),
+            user: '这是一次连接测试。用你自己的口气打个招呼，一句话就行。'
+        };
+        var mine = epoch;
+        callModel('test', req, null).then(function (out) {
+            if (mine !== epoch) return;
+            $('#mg_conn_msg').text('通了。它说：' + clip(tidyReply(out), 60)).addClass('is-ok');
+        }, function (e) {
+            $('#mg_conn_msg').text('没通：' + (e && e.message || e)).addClass('is-bad');
+        });
+        return $m;
+    }
+
+    var ACTIONS = {
+        close: function () { hidePanel(); },
+        latest: function () { openLatest(); },
+        next: function () { if (cur) turnTo(cur, cur.cursor + 1); },
+        end: function () { if (cur) turnTo(cur, cur.segs.length - 1); },
+        closing: function () { if (cur) requestClosing(cur); },
+        stop: function () { stopAll(false); },
+        focus: function ($el) {
+            focusSeg = parseInt($el.attr('data-seg'), 10) || 0;
+            if (quote && quote.seg !== focusSeg) quote = null;
+            render();
+            var el = document.getElementById('mg_input');
+            if (el) el.focus();
+        },
+        flash: function ($el) {
+            var mark = document.querySelector('#' + PANEL_ID + ' .mg-mark[data-id="' + $el.attr('data-id') + '"]');
+            if (mark) {
+                try { mark.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { }
+                mark.classList.remove('is-flash'); void mark.offsetWidth; mark.classList.add('is-flash');
+            }
+        },
+        regen: function ($el) { var it = cur && findItem(cur, $el.attr('data-id')); if (it) regen(cur, it); },
+        del: function ($el) {
+            if (!cur) return;
+            if (dropItem(cur, $el.attr('data-id'))) { touch(cur); render(); }
+        },
+        hl: function () {
+            if (!cur || !pendingSel) return;
+            addHighlight(cur, pendingSel);
+            clearSelection();
+            render();
+        },
+        'ask-sel': function () {
+            if (!cur || !pendingSel) return;
+            quote = pendingSel;
+            focusSeg = pendingSel.seg;
+            clearSelection();
+            render();
+            var el = document.getElementById('mg_input');
+            if (el) el.focus();
+        },
+        'to-chat': function () {
+            if (!pendingSel) return;
+            var $box = $('#send_textarea');
+            if (!$box.length) { toast('没找到酒馆的输入框。', 'warning'); return; }
+            var old = String($box.val() || '');
+            $box.val(old + (old && !/\n$/.test(old) ? '\n' : '') + '「' + pendingSel.quote + '」').trigger('input');
+            clearSelection();
+            syncFoot();
+            toast('已经放进聊天输入框了。', 'success');
+        },
+        unquote: function () { quote = null; syncFoot(); },
+        send: function () {
+            if (!cur) return;
+            var say = trim($('#mg_input').val());
+            if (!say && !quote) { toast('先写点什么，或者选中一句话。', 'info'); return; }
+            var q = quote;
+            quote = null;
+            $('#mg_input').val('');
+            ask(cur, q ? q.seg : focusSeg, say, q);
+            render();
+        },
+        mine: function () {
+            if (!cur) return;
+            var say = trim($('#mg_input').val());
+            if (!say) { toast('先写点什么。', 'info'); return; }
+            var q = quote;
+            quote = null;
+            $('#mg_input').val('');
+            addMine(cur, q ? q.seg : focusSeg, say, q);
+            render();
+        },
+        resume: function ($el) {
+            var book = getBook(false), r = book && book.readings[parseInt($el.attr('data-i'), 10)];
+            if (!r) return;
+            cur = r; focusSeg = r.cursor; quote = null; tab = 'read';
+            render();
+            scrollToSeg(r.cursor);
+        },
+        drop: function ($el) {
+            var book = getBook(false), i = parseInt($el.attr('data-i'), 10), r = book && book.readings[i];
+            if (!r) return;
+            if ($el.attr('data-sure') !== '1') { $el.attr('data-sure', '1').text('确定拿掉？划线和批注会一起没'); return; }
+            if (r === cur) { stopAll(true); cur = null; }
+            book.readings.splice(i, 1);
+            saveBook();
+            render();
+        },
+        scope: function ($el) { notesScope = $el.attr('data-v') === 'all' ? 'all' : 'this'; render(); },
+        'copy-md': function () {
+            var list = notesList();
+            if (!list.length) { toast('没有可复制的。', 'info'); return; }
+            copyText(exportMarkdown(list, names(cur))).then(function () { toast('笔记已复制。', 'success'); }, function () { toast('复制不了，长按下面的文字手动复制吧。', 'warning'); });
+        },
+        'save-md': function () {
+            var list = notesList();
+            if (!list.length) { toast('没有可存的。', 'info'); return; }
+            var blob = new Blob([exportMarkdown(list, names(cur))], { type: 'text/markdown;charset=utf-8' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = '页边-' + (list.length === 1 ? (list[0].title || '笔记').replace(/[\\/:*?"<>|…]/g, '') : '全部笔记') + '.md';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(a.href); }, 500);
+        },
+        theme: function ($el) {
+            settings().theme = $el.attr('data-v') === 'night' ? 'night' : 'paper';
+            saveSettings(); applyLook(); render();
+        },
+        'persona-reset': function () { settings().persona = DEFAULT_PERSONA; saveSettings(); render(); },
+        models: function () {
+            var $m = $('#mg_conn_msg').text('正在拉…').removeClass('is-ok is-bad');
+            fetchModelList(settings().api).then(function (ids) {
+                var html = '';
+                for (var i = 0; i < ids.length; i++) html += '<option value="' + esc(ids[i]) + '"></option>';
+                $('#mg_models').html(html);
+                $m.text('拉到 ' + ids.length + ' 个，点模型那一格就能选。').addClass('is-ok');
+            }, function (e) { $m.text('没拉到：' + (e && e.message || e)).addClass('is-bad'); });
+        },
+        test: function () { testConnection(); }
+    };
+
+    function bindPanel() {
+        var $p = $('#' + PANEL_ID);
+
+        $('#mg_backdrop').on('click', hidePanel);
+
+        $p.on('click', '[data-tab]', function () {
+            tab = $(this).attr('data-tab');
+            pendingSel = null;
+            render();
+            $('#mg_body').scrollTop(0);
+            if (tab === 'read' && cur) scrollToSeg(cur.cursor);
+        });
+
+        $p.on('click', '[data-act]', function (ev) {
+            var fn = ACTIONS[$(this).attr('data-act')];
+            if (!fn) return;
+            ev.preventDefault();
+            try { fn($(this)); } catch (e) { toast('这一下没成：' + (e && e.message || e), 'error'); }
+        });
+
+        /* 选区条上的按钮：按下时别让选区丢了（手机上一碰别处选区就没） */
+        $p.on('mousedown touchstart', '.mg-selbar [data-act]', function (ev) {
+            if (ev.type === 'mousedown') ev.preventDefault();
+        });
+
+        $p.on('click', '.mg-mark', function () { flashItem($(this).attr('data-id')); });
+
+        $p.on('input', '#mg_input', growInput);
+        $p.on('keydown', '#mg_input', function (ev) {
+            if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); ACTIONS.send(); }
+        });
+
+        $p.on('change', '[data-set]', function () {
+            var $el = $(this), path = $el.attr('data-set'), s = settings(), v;
+            if ($el.is(':checkbox')) v = $el.prop('checked');
+            else if ($el.attr('type') === 'number') {
+                v = parseFloat($el.val());
+                if (isNaN(v)) return;
+                var lo = parseFloat($el.attr('min')), hi = parseFloat($el.attr('max'));
+                if (!isNaN(lo) && !isNaN(hi)) v = clamp(v, lo, hi);
+                $el.val(v);
+            } else v = $el.val();
+            setPath(s, path, v);
+            saveSettings();
+            if (path === 'font_size') applyLook();
+            if (path === 'show_button') syncMesButtons();
+            if (path === 'api.use_tavern') render();
+        });
+
+        var selTimer = null;
+        document.addEventListener('selectionchange', function () {
+            if (!panelOpen() || tab !== 'read') return;
+            clearTimeout(selTimer);
+            selTimer = setTimeout(function () {
+                var sel = readSelection();
+                if (sel) { pendingSel = sel; syncFoot(); return; }
+                /* 选区没了：稍等一下再收起，给按钮的点击留时间 */
+                setTimeout(function () {
+                    if (!readSelection() && pendingSel) { pendingSel = null; syncFoot(); }
+                }, 350);
+            }, 120);
+        });
+
+        $(document).on('keydown.mg', function (ev) {
+            if (ev.key === 'Escape' && panelOpen()) hidePanel();
+        });
+    }
+
+    /* ================================================================
+     * 10. 入口与开机
+     * ================================================================ */
+
+    var MES_BTN = '<div class="mes_button mg-mes-btn fa-solid fa-book-open interactable" title="页边 · 共读这一篇" tabindex="0"></div>';
+
+    function syncMesButtons() {
+        var on = !!settings().show_button;
+        var $tpl = $('#message_template .mes_buttons .extraMesButtons');
+        if (on) {
+            if ($tpl.length && !$tpl.find('.mg-mes-btn').length) $tpl.prepend(MES_BTN);
+            $('#chat .mes .extraMesButtons').each(function () {
+                if (!$(this).find('.mg-mes-btn').length) $(this).prepend(MES_BTN);
+            });
+        } else {
+            $('.mg-mes-btn').remove();
+        }
+    }
+
+    function makeSettingsEntry() {
+        if ($('#mg_drawer').length) return;
+        var $host = $('#extensions_settings2');
+        if (!$host.length) $host = $('#extensions_settings');
+        if (!$host.length) return;
+        $host.append(
+            '<div id="mg_drawer" class="inline-drawer">' +
+            '  <div class="inline-drawer-toggle inline-drawer-header"><span>页边 · 共读 <span class="mg-drawer-v">v' + VERSION + '</span></span>' +
+            '    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>' +
+            '  <div class="inline-drawer-content">' +
+            '    <button id="mg_open_panel" class="menu_button">打开页边</button>' +
+            '    <label class="checkbox_label"><input id="mg_show_button" type="checkbox"><span>在每条消息上显示共读按钮</span></label>' +
+            '  </div>' +
+            '</div>');
+        $('#mg_open_panel').on('click', function () { tab = cur ? 'read' : 'shelf'; showPanel(); render(); });
+        $('#mg_show_button').prop('checked', !!settings().show_button).on('change', function () {
+            settings().show_button = $(this).prop('checked');
+            saveSettings();
+            syncMesButtons();
+        });
+    }
+
+    function makeWandEntry() {
+        if ($('#mg_wand').length) return;
+        var $menu = $('#extensionsMenu');
+        if (!$menu.length) return;
+        var $item = $('<div id="mg_wand" class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-book-open extensionsMenuExtensionButton"></div><span>页边 · 共读最新回复</span></div>');
+        $item.on('click', openLatest);
+        $menu.append($item);
+    }
+
+    function registerSlash() {
+        try {
+            var c = ctx();
+            if (typeof c.registerSlashCommand !== 'function') return;
+            c.registerSlashCommand('coread', function (args, value) {
+                var n = parseInt(trim(value), 10);
+                try { if (isNaN(n)) openLatest(); else openMessage(n); } catch (e) { toast('/coread 没跑成：' + (e && e.message || e), 'error'); }
+                return '';
+            }, [], '— 页边 · 共读最新一篇回复；/coread 12 读 #12', true, true);
+        } catch (e) { }
+    }
+
+    function onChatChanged() {
+        stopAll(true);
+        cur = null; quote = null; pendingSel = null; focusSeg = 0;
+        if (tab === 'read') tab = 'shelf';
+        syncMesButtons();
+        if (panelOpen()) render();
+    }
+
+    function bindChatEvents() {
+        var c = ctx();
+        var ev = c.eventSource, t = c.eventTypes || c.event_types;
+        if (!ev || !t) return;
+        if (t.CHAT_CHANGED) ev.on(t.CHAT_CHANGED, function () { try { onChatChanged(); } catch (e) { } });
+        var again = function () { try { syncMesButtons(); } catch (e) { } };
+        if (t.CHARACTER_MESSAGE_RENDERED) ev.on(t.CHARACTER_MESSAGE_RENDERED, again);
+        if (t.USER_MESSAGE_RENDERED) ev.on(t.USER_MESSAGE_RENDERED, again);
+        if (t.MORE_MESSAGES_LOADED) ev.on(t.MORE_MESSAGES_LOADED, again);
+    }
+
+    function boot(attempt) {
+        attempt = attempt || 0;
+        var ready = false;
+        try { ready = !!(window.SillyTavern && SillyTavern.getContext && ctx() && typeof $ === 'function'); } catch (e) { ready = false; }
+        if (!ready || !mountPanel()) {
+            if (attempt < 40) return void setTimeout(function () { boot(attempt + 1); }, 500);
+            return;
+        }
+        $(document).on('click', '.mg-mes-btn', function () {
+            var id = parseInt($(this).closest('.mes').attr('mesid'), 10);
+            if (!isNaN(id)) openMessage(id);
+        });
+        makeSettingsEntry();
+        makeWandEntry();
+        registerSlash();
+        bindChatEvents();
+        syncMesButtons();
+        console.log('[Marginalia ' + VERSION + '] 页边已就位。');
+    }
+
+    if (typeof module !== 'undefined' && module.exports) {
+        /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
+        module.exports = {
+            VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
+            cleanBody: cleanBody, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,
+            clipTail: clipTail, fillMacros: fillMacros, buildRequest: buildRequest, tidyReply: tidyReply,
+            markSegment: markSegment, rangesOf: rangesOf, exportMarkdown: exportMarkdown, countKinds: countKinds,
+            normalizeApiUrl: normalizeApiUrl, modelsUrl: modelsUrl, defaultSettings: defaultSettings,
+            fillDefaults: fillDefaults, sanitizeBook: sanitizeBook
+        };
+    }
+
+    if (HAS_DOM) {
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () { boot(0); });
+        } else {
+            boot(0);
+        }
+    }
+}());

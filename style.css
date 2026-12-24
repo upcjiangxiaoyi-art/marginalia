@@ -1,0 +1,811 @@
+/*
+ * 页边 Marginalia —— 样式
+ *
+ * 三条规矩（小萤火在真机上踩出来的）：
+ *  1. 文字色永远自己指定，绝不继承酒馆；用户主题常对标签下 !important，所以这里也带。
+ *  2. 面板里不用 <i> <b> <small> <code> <hr>——主题最爱给这几个标签刷颜色垫底色。
+ *  3. 输入框字号不小于 16px，免得 iOS 一点就放大。
+ */
+
+#mg_panel {
+    --mg-paper: #f3ecdf;
+    --mg-sheet: #fbf7ee;
+    --mg-ink: #2b2622;
+    --mg-dim: #85796b;
+    --mg-line: #ddd2bf;
+    --mg-red: #a8412b;      /* 朱批：陪读人写的字 */
+    --mg-blue: #2f4f73;     /* 墨蓝：你写的字 */
+    --mg-hl: rgba(238, 190, 70, 0.42);
+    --mg-btn: #efe6d5;
+    --mg-on: #2b2622;
+    --mg-on-ink: #fbf7ee;
+    --mg-fs: 17px;
+    --mg-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", STSong, SimSun, serif;
+    --mg-kai: "LXGW WenKai", "Kaiti SC", STKaiti, KaiTi, "楷体", "Source Han Serif SC", serif;
+    --mg-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+
+    position: fixed;
+    z-index: 30020;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(1080px, 96vw);
+    height: min(940px, 92vh);
+    height: min(940px, 92dvh);
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    background: var(--mg-paper) !important;
+    border: 1px solid var(--mg-line);
+    border-radius: 14px;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+    text-align: left;
+    text-shadow: none !important;
+}
+
+#mg_panel.mg-night {
+    --mg-paper: #1c1a18;
+    --mg-sheet: #242120;
+    --mg-ink: #e7e0d4;
+    --mg-dim: #968c7e;
+    --mg-line: #3b3632;
+    --mg-red: #e58d73;
+    --mg-blue: #92b4dc;
+    --mg-hl: rgba(238, 190, 70, 0.26);
+    --mg-btn: #322e2a;
+    --mg-on: #e7e0d4;
+    --mg-on-ink: #1c1a18;
+}
+
+#mg_backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 30019;
+    background: rgba(0, 0, 0, 0.45);
+}
+
+#mg_panel,
+#mg_panel div,
+#mg_panel span,
+#mg_panel label,
+#mg_panel button,
+#mg_panel textarea,
+#mg_panel input,
+#mg_panel pre,
+#mg_panel mark {
+    color: var(--mg-ink) !important;
+    font-family: var(--mg-sans) !important;
+    text-shadow: none !important;
+    box-sizing: border-box;
+    letter-spacing: normal;
+}
+
+#mg_panel [hidden] { display: none !important; }
+
+/* ---------- 页眉 ---------- */
+
+#mg_panel .mg-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    background: var(--mg-sheet) !important;
+    border-bottom: 1px solid var(--mg-line);
+}
+
+#mg_panel .mg-x {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--mg-line) !important;
+    border-radius: 50%;
+    background: transparent !important;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+#mg_panel .mg-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+#mg_panel .mg-title-a {
+    flex: none;
+    font-family: var(--mg-kai) !important;
+    font-size: 21px;
+    color: var(--mg-red) !important;
+}
+
+#mg_panel .mg-title-b {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--mg-serif) !important;
+    font-size: 14px;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-tabs {
+    flex: none;
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--mg-btn) !important;
+}
+
+#mg_panel .mg-tab {
+    margin: 0;
+    padding: 7px 13px;
+    min-height: 34px;
+    border: 0 !important;
+    border-radius: 999px;
+    background: transparent !important;
+    font-size: 14px;
+    line-height: 1.2;
+    color: var(--mg-dim) !important;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+#mg_panel .mg-tab.is-on {
+    background: var(--mg-on) !important;
+    color: var(--mg-on-ink) !important;
+}
+
+#mg_panel .mg-prog {
+    flex: none;
+    height: 2px;
+    background: var(--mg-line) !important;
+}
+
+#mg_panel .mg-prog-bar {
+    height: 100%;
+    width: 0;
+    background: var(--mg-red) !important;
+    transition: width 0.3s ease;
+}
+
+/* ---------- 正文 ---------- */
+
+#mg_panel .mg-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    position: relative;
+}
+
+#mg_panel .mg-page {
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 18px 22px 36px;
+}
+
+#mg_panel .mg-meta {
+    margin: 0 0 14px 34px;
+    font-size: 12.5px;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-seg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 292px;
+    gap: 0 26px;
+    padding: 14px 0;
+    border-top: 1px dashed var(--mg-line);
+}
+
+#mg_panel .mg-seg:first-of-type { border-top: 0; }
+
+#mg_panel .mg-seg-main {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    align-items: start;
+}
+
+#mg_panel .mg-seg-no {
+    padding-top: 0.45em;
+    font-family: var(--mg-serif) !important;
+    font-size: 12px;
+    color: var(--mg-dim) !important;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+#mg_panel .mg-seg.is-cur .mg-seg-no { color: var(--mg-red) !important; }
+
+#mg_panel .mg-seg-text {
+    font-family: var(--mg-serif) !important;
+    font-size: var(--mg-fs);
+    line-height: 1.9;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
+}
+
+#mg_panel .mg-p {
+    font-family: inherit !important;
+    font-size: inherit;
+    line-height: inherit;
+    white-space: pre-wrap;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+#mg_panel .mg-p + .mg-p { margin-top: 0.75em; }
+
+#mg_panel .mg-mark {
+    font-family: inherit !important;
+    font-size: inherit;
+    background: var(--mg-hl) !important;
+    border-radius: 2px;
+    padding: 0.12em 0;
+    cursor: pointer;
+}
+
+#mg_panel .mg-mark.is-flash,
+#mg_panel .mg-it.is-flash { animation: mg-flash 1.1s ease; }
+
+@keyframes mg-flash {
+    0%, 60% { box-shadow: 0 0 0 3px var(--mg-red); }
+    100% { box-shadow: 0 0 0 3px transparent; }
+}
+
+/* ---------- 页边 ---------- */
+
+#mg_panel .mg-margin {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-left: 16px;
+    border-left: 1px solid var(--mg-line);
+    min-height: 100%;
+}
+
+#mg_panel .mg-seg.is-focus .mg-margin { border-left-color: var(--mg-red); }
+
+#mg_panel .mg-it { border-radius: 4px; }
+
+#mg_panel .mg-it-who {
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-it-text {
+    font-family: var(--mg-kai) !important;
+    font-size: calc(var(--mg-fs) - 1px);
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+#mg_panel .mg-it-note .mg-it-text,
+#mg_panel .mg-it-ta .mg-it-text,
+#mg_panel .mg-closing .mg-it-text { color: var(--mg-red) !important; }
+
+#mg_panel .mg-it-me .mg-it-text,
+#mg_panel .mg-it-mine .mg-it-text { color: var(--mg-blue) !important; }
+
+#mg_panel .mg-it-quote {
+    margin: 2px 0;
+    padding: 2px 0 2px 9px;
+    border-left: 3px solid rgba(238, 190, 70, 0.9);
+    font-family: var(--mg-serif) !important;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--mg-dim) !important;
+    cursor: pointer;
+}
+
+#mg_panel .mg-it-wait {
+    font-family: var(--mg-kai) !important;
+    font-size: 14px;
+    color: var(--mg-dim) !important;
+    animation: mg-breathe 1.4s ease-in-out infinite;
+}
+
+@keyframes mg-breathe {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+}
+
+#mg_panel .mg-it-err {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--mg-red) !important;
+}
+
+#mg_panel .mg-it-tools {
+    display: flex;
+    gap: 2px;
+    margin-top: 1px;
+    margin-left: -6px;
+}
+
+#mg_panel .mg-tool {
+    margin: 0;
+    padding: 4px 6px;
+    min-height: 26px;
+    border: 0 !important;
+    background: transparent !important;
+    font-size: 11.5px;
+    line-height: 1.2;
+    color: var(--mg-dim) !important;
+    opacity: 0.75;
+    cursor: pointer;
+}
+
+#mg_panel .mg-tool:hover { opacity: 1; text-decoration: underline; }
+
+#mg_panel .mg-here {
+    align-self: flex-start;
+    margin: 0 0 0 -6px;
+    padding: 4px 6px;
+    min-height: 28px;
+    border: 0 !important;
+    background: transparent !important;
+    font-size: 12px;
+    color: var(--mg-dim) !important;
+    opacity: 0.75;
+    cursor: pointer;
+}
+
+#mg_panel .mg-here:hover { opacity: 1; text-decoration: underline; }
+
+/* ---------- 翻页与读完 ---------- */
+
+#mg_panel .mg-turn,
+#mg_panel .mg-end {
+    margin: 10px 0 0 34px;
+    padding: 22px 0 6px;
+    border-top: 1px dashed var(--mg-line);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+#mg_panel .mg-turn-d {
+    font-size: 12.5px;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-end-t {
+    font-family: var(--mg-kai) !important;
+    font-size: 18px;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-closing {
+    width: 100%;
+    max-width: 640px;
+    padding: 12px 14px;
+    background: var(--mg-sheet) !important;
+    border: 1px solid var(--mg-line);
+    border-radius: 8px;
+}
+
+/* ---------- 按钮 ---------- */
+
+#mg_panel .mg-btn {
+    margin: 0;
+    padding: 9px 16px;
+    min-height: 40px;
+    border: 1px solid var(--mg-line) !important;
+    border-radius: 999px;
+    background: var(--mg-btn) !important;
+    font-size: 14px;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+#mg_panel .mg-btn.mg-primary {
+    background: var(--mg-on) !important;
+    border-color: var(--mg-on) !important;
+    color: var(--mg-on-ink) !important;
+}
+
+#mg_panel .mg-next { padding: 11px 26px; font-size: 15px; }
+
+#mg_panel .mg-link {
+    margin: 0;
+    padding: 4px 6px;
+    min-height: 28px;
+    border: 0 !important;
+    background: transparent !important;
+    font-size: 12.5px;
+    color: var(--mg-dim) !important;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+#mg_panel .mg-link.mg-danger { color: var(--mg-red) !important; }
+
+#mg_panel .mg-chip {
+    margin: 0;
+    padding: 7px 14px;
+    min-height: 36px;
+    border: 1px solid var(--mg-line) !important;
+    border-radius: 999px;
+    background: transparent !important;
+    font-size: 13.5px;
+    color: var(--mg-dim) !important;
+    cursor: pointer;
+}
+
+#mg_panel .mg-chip.is-on {
+    background: var(--mg-on) !important;
+    border-color: var(--mg-on) !important;
+    color: var(--mg-on-ink) !important;
+}
+
+#mg_panel button:focus-visible,
+#mg_panel input:focus-visible,
+#mg_panel textarea:focus-visible {
+    outline: 2px solid var(--mg-red);
+    outline-offset: 1px;
+}
+
+/* ---------- 页脚：说话的地方 ---------- */
+
+#mg_panel .mg-foot {
+    flex: none;
+    padding: 8px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--mg-sheet) !important;
+    border-top: 1px solid var(--mg-line);
+}
+
+#mg_panel .mg-busy {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 2px 6px;
+    font-size: 12.5px;
+}
+
+#mg_panel .mg-busy span { color: var(--mg-dim) !important; }
+
+#mg_panel .mg-busy-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--mg-red) !important;
+    animation: mg-breathe 1.2s ease-in-out infinite;
+}
+
+#mg_panel .mg-selbar {
+    padding: 2px 0 8px;
+}
+
+#mg_panel .mg-selq,
+#mg_panel .mg-quote-t {
+    padding-left: 9px;
+    border-left: 3px solid rgba(238, 190, 70, 0.9);
+    font-family: var(--mg-serif) !important;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--mg-dim) !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#mg_panel .mg-selq { margin-bottom: 8px; }
+
+#mg_panel .mg-quote {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 0 6px;
+}
+
+#mg_panel .mg-quote-t { flex: 1 1 auto; min-width: 0; }
+
+#mg_panel .mg-quote .mg-link { text-decoration: none; font-size: 14px; }
+
+#mg_panel .mg-compose {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+#mg_panel textarea,
+#mg_panel input[type="text"],
+#mg_panel input[type="password"],
+#mg_panel input[type="number"] {
+    width: 100%;
+    margin: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--mg-line) !important;
+    border-radius: 10px;
+    background: var(--mg-paper) !important;
+    color: var(--mg-ink) !important;
+    font-size: 16px;
+    line-height: 1.5;
+    box-shadow: none !important;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+#mg_panel textarea::placeholder,
+#mg_panel input::placeholder { color: var(--mg-dim) !important; opacity: 0.8; }
+
+#mg_panel #mg_input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 40px;
+    max-height: 140px;
+    resize: none;
+    border-radius: 20px;
+    font-family: var(--mg-kai) !important;
+}
+
+#mg_panel .mg-compose .mg-btn { flex: none; }
+
+/* ---------- 书架、笔记、设置 ---------- */
+
+#mg_panel .mg-sheet {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 18px 20px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+#mg_panel .mg-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+#mg_panel .mg-grow { flex: 1 1 auto; }
+
+#mg_panel .mg-empty {
+    max-width: 420px;
+    margin: 0 auto;
+    padding: 64px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    text-align: center;
+}
+
+#mg_panel .mg-empty-t {
+    font-family: var(--mg-kai) !important;
+    font-size: 22px;
+}
+
+#mg_panel .mg-empty-d,
+#mg_panel .mg-empty-d span {
+    font-size: 13.5px;
+    line-height: 1.8;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-book {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--mg-sheet) !important;
+    border: 1px solid var(--mg-line);
+    border-radius: 10px;
+}
+
+#mg_panel .mg-book.is-cur { border-color: var(--mg-red); }
+
+#mg_panel .mg-book-t {
+    font-family: var(--mg-serif) !important;
+    font-size: 16px;
+    line-height: 1.5;
+}
+
+#mg_panel .mg-book-d {
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-book-bar {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--mg-line) !important;
+    overflow: hidden;
+}
+
+#mg_panel .mg-book-fill {
+    height: 100%;
+    background: var(--mg-red) !important;
+}
+
+#mg_panel .mg-md {
+    margin: 0;
+    padding: 14px 16px;
+    max-height: none;
+    background: var(--mg-sheet) !important;
+    border: 1px solid var(--mg-line);
+    border-radius: 10px;
+    font-family: var(--mg-serif) !important;
+    font-size: 14px;
+    line-height: 1.8;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+#mg_panel .mg-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-bottom: 18px;
+    border-bottom: 1px dashed var(--mg-line);
+}
+
+#mg_panel .mg-sec-t {
+    font-family: var(--mg-kai) !important;
+    font-size: 19px;
+}
+
+#mg_panel .mg-sec-d {
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 0;
+}
+
+#mg_panel .mg-field-l { font-size: 13.5px; }
+
+#mg_panel .mg-field-h {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-conf textarea {
+    resize: vertical;
+    min-height: 72px;
+    font-size: 16px;
+    line-height: 1.6;
+}
+
+#mg_panel .mg-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+#mg_panel .mg-check {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 0;
+    min-height: 36px;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+#mg_panel .mg-check input[type="checkbox"] {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--mg-red);
+}
+
+#mg_panel .mg-api {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+#mg_panel .mg-api.is-off { display: none; }
+
+#mg_panel .mg-msg {
+    flex: 1 1 200px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--mg-dim) !important;
+}
+
+#mg_panel .mg-msg.is-ok { color: #3f7d4e !important; }
+#mg_panel.mg-night .mg-msg.is-ok { color: #8fc79b !important; }
+#mg_panel .mg-msg.is-bad { color: var(--mg-red) !important; }
+
+#mg_panel .mg-ver {
+    font-size: 12px;
+    color: var(--mg-dim) !important;
+    text-align: center;
+}
+
+/* ---------- 酒馆里的入口 ---------- */
+
+#mg_drawer .mg-drawer-v { opacity: 0.6; font-size: 0.85em; }
+
+/* ---------- 窄屏：整屏摊开，页边挪到段落下面 ---------- */
+
+@media (max-width: 860px) {
+    #mg_panel {
+        left: 0;
+        top: 0;
+        transform: none;
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        border: 0;
+        border-radius: 0;
+    }
+
+    #mg_panel .mg-head {
+        gap: 8px;
+        padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
+    }
+
+    /* 窄屏一行放不下篇名：让给页签。篇名在正文第一行就看得见。 */
+    #mg_panel .mg-title-b { display: none; }
+    #mg_panel .mg-title-a { font-size: 19px; }
+    #mg_panel .mg-tab { padding: 7px 11px; min-width: 44px; min-height: 40px; }
+
+    #mg_panel .mg-page { padding: 14px 16px 30px; }
+    #mg_panel .mg-meta { margin-left: 0; }
+
+    #mg_panel .mg-seg {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px 0;
+    }
+
+    #mg_panel .mg-seg-main { grid-template-columns: minmax(0, 1fr); }
+    #mg_panel .mg-seg-no { display: none; }
+
+    #mg_panel .mg-margin {
+        min-height: 0;
+        margin-left: 4px;
+        padding-left: 12px;
+    }
+
+    #mg_panel .mg-turn,
+    #mg_panel .mg-end { margin-left: 0; align-items: stretch; }
+
+    #mg_panel .mg-next { width: 100%; }
+
+    #mg_panel .mg-sheet { padding: 14px 16px 32px; }
+
+    #mg_panel .mg-foot { padding-left: 10px; padding-right: 10px; }
+    #mg_panel .mg-compose { gap: 6px; }
+    #mg_panel .mg-compose .mg-btn { padding: 9px 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #mg_panel .mg-it-wait,
+    #mg_panel .mg-busy-dot,
+    #mg_panel .mg-mark.is-flash,
+    #mg_panel .mg-it.is-flash { animation: none; }
+    #mg_panel .mg-prog-bar { transition: none; }
+}

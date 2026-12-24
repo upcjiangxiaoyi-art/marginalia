@@ -1,0 +1,84 @@
+// 划线上色、导出、账本体检。跑法：node t-notes.js
+var m = require('./index.js');
+var fails = 0;
+function eq(a, b, msg) {
+  if (JSON.stringify(a) !== JSON.stringify(b)) { fails++; console.log('✗', msg, '\n   got ', JSON.stringify(a), '\n   want', JSON.stringify(b)); }
+  else console.log('✓', msg);
+}
+function ok(v, msg) { eq(!!v, true, msg); }
+function plain(html) {
+  return html.replace(/<\/div><div[^>]*>/g, '\n').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, '\'').replace(/&amp;/g, '&');
+}
+
+// ---- 划线上色 ----
+var text = '他把伞递过来，\n说：“<别>淋着 & 走。”';
+eq(m.markSegment(text, []), '<div class="mg-p" data-off="0">他把伞递过来，</div><div class="mg-p" data-off="8">说：“&lt;别&gt;淋着 &amp; 走。”</div>', '没有划线：一个自然段一个块，块上记着起始偏移');
+var html = m.markSegment(text, [{ s: 1, e: 6, id: 'a' }]);
+eq(html.indexOf('<mark class="mg-mark" data-id="a">把伞递过来</mark>') >= 0, true, '划线包住对应的字');
+eq(plain(html), text, '上色后的纯文字和原文逐字相同（选区偏移靠这个）');
+html = m.markSegment(text, [{ s: 9, e: 19, id: 'b' }, { s: 1, e: 6, id: 'a' }]);
+ok(html.indexOf('data-id="a"') < html.indexOf('data-id="b"'), '乱序给的划线按位置排好');
+eq(plain(html), text, '两条划线：纯文字不变');
+html = m.markSegment(text, [{ s: 4, e: 10, id: 'x' }]);
+eq(html, '<div class="mg-p" data-off="0">他把伞递<mark class="mg-mark" data-id="x">过来，</mark></div><div class="mg-p" data-off="8"><mark class="mg-mark" data-id="x">说：</mark>“&lt;别&gt;淋着 &amp; 走。”</div>', '跨自然段的划线：两边各画一截，同一个编号');
+html = m.markSegment('一二三四五六七八', [{ s: 1, e: 5, id: 'a' }, { s: 3, e: 7, id: 'b' }]);
+eq(html, '<div class="mg-p" data-off="0">一<mark class="mg-mark" data-id="a">二三四五</mark><mark class="mg-mark" data-id="b">六七</mark>八</div>', '交叠的划线：重叠部分归前一条，不重复出字');
+html = m.markSegment('一二三四五六', [{ s: 0, e: 6, id: 'a' }, { s: 2, e: 4, id: 'b' }]);
+eq(plain(html), '一二三四五六', '被整条包住的划线：不重复出字');
+eq(plain(m.markSegment('短', [{ s: 0, e: 99, id: 'a' }])), '短', '越界的划线钉回文本长度');
+eq(plain(m.markSegment('旧账本\n\n留着空行', [{ s: 0, e: 3, id: 'a' }])), '旧账本\n\n留着空行', '段里有空行也不乱偏移');
+
+var r = {
+  key: 'k', mes: 7, name: '沈砚', title: '码头起雾了', cursor: 1, created: '2026-12-24T10:00:00.000Z', updated: '2026-12-24T11:00:00.000Z',
+  segs: ['码头起雾了。', '他把伞递过来。', '没翻开的一段。'],
+  items: [
+    { id: 'n1', seg: 0, kind: 'note', text: '雾起得蹊跷。' },
+    { id: 'h1', seg: 1, kind: 'hl', text: '', quote: '把伞递过来', s: 1, e: 6 },
+    { id: 'm1', seg: 1, kind: 'me', text: '故意的吗', quote: '伞', s: 2, e: 3 },
+    { id: 't1', seg: 1, kind: 'ta', text: '我猜是。', re: 'm1' },
+    { id: 'w1', seg: 1, kind: 'mine', text: '我也觉得。' },
+    { id: 't2', seg: 1, kind: 'ta', text: '', pending: true }
+  ],
+  closing: '这一篇很稳。'
+};
+eq(m.rangesOf(r, 1), [{ s: 1, e: 6, id: 'h1' }, { s: 2, e: 3, id: 'm1' }], '带引文的问话也算一条划线');
+eq(m.rangesOf(r, 0), [], '没划线的段没有范围');
+eq(m.countKinds(r), { hl: 2, note: 2, talk: 2 }, '书架上的计数：划线 2、批注 2、对话 2，占位不算');
+
+// ---- 导出 ----
+var md = m.exportMarkdown([r], { user: '阿江', companion: '哥哥' });
+ok(/^# 码头起雾了\n\n沈砚 · #7 · 读到 2\/3 段 · 2026-12-24/.test(md), '导出：标题和进度');
+ok(/## 第 1 段\n\n- \*\*哥哥 批\*\*：雾起得蹊跷。/.test(md), '导出：陪读人的批注');
+ok(/## 第 2 段\n\n> 把伞递过来\n> 伞\n- \*\*阿江\*\*：故意的吗\n- \*\*哥哥\*\*：我猜是。\n- \*\*阿江 批\*\*：我也觉得。/.test(md), '导出：划线、问答、自己的批注按顺序');
+ok(md.indexOf('第 3 段') < 0, '导出：没有笔记的段不出标题');
+ok(/## 哥哥 的读后感\n\n这一篇很稳。/.test(md), '导出：读后感在最后');
+ok(md.indexOf('没翻开的一段') < 0, '导出的是笔记，不是正文');
+
+// ---- 账本体检 ----
+var book = m.sanitizeBook({
+  v: 1, readings: [
+    { key: 'a', segs: ['一', '二'], cursor: 9, items: [
+      { id: '1', seg: 0, kind: 'note', text: '', pending: true },
+      { id: '2', seg: 0, kind: 'ta', text: '写了半截', pending: true },
+      { id: '3', seg: 5, kind: 'mine', text: '段号越界' },
+      { id: '4', seg: 1, kind: 'note', text: '', error: '超时' },
+      null
+    ], closing_pending: true },
+    { key: 'b', segs: [] },
+    'junk'
+  ]
+});
+eq(book.readings.length, 1, '体检：没有正文的、不成形的篇目丢掉');
+eq(book.readings[0].cursor, 1, '体检：越界的进度钉回最后一段');
+eq(book.readings[0].items.map(function (it) { return it.id; }), ['2', '3'], '体检：上次没写出字的占位丢掉，写了半截的留下');
+eq([book.readings[0].items[0].pending, book.readings[0].items[1].seg], [undefined, 1], '体检：半截的不再算「正在写」，越界的段号钉回');
+eq([book.readings[0].closing, book.readings[0].closing_pending], ['', undefined], '体检：读后感的占位清掉');
+eq(m.sanitizeBook(null), { v: 1, readings: [] }, '体检：没有账本就给一本空的');
+
+// ---- 设置补缺 ----
+var s = m.fillDefaults({ companion: '哥哥', api: { url: 'https://a' }, auto_note: false }, m.defaultSettings());
+eq([s.companion, s.api.url, s.auto_note], ['哥哥', 'https://a', false], '补缺：已经填的不动（false 也不动）');
+eq([s.api.max_tokens, s.seg_size, s.prompts.note], [1000, 400, ''], '补缺：没有的补上默认');
+
+console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
+process.exit(fails ? 1 : 0);

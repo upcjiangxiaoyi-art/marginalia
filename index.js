@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.10.0';
+    var VERSION = '0.10.1';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -1788,7 +1788,8 @@
         var cls = 'mg-it mg-it-' + it.kind + (it.g ? ' mg-it-g' : '') + (it.pending ? ' is-pending' : '') + (it.error ? ' is-error' : '') + (bub ? ' mg-bub' : '') + (pinned ? ' has-bub' : '');
         var html = '<div class="' + cls + '" data-item="' + esc(it.id) + '">';
         if (bub) html += '<button type="button" class="mg-bub-x" data-act="shut" data-id="' + esc(it.id) + '" aria-label="收起这一条">×</button>';
-        html += '<div class="mg-it-who">' + esc(bub ? (it.kind === 'note' || it.kind === 'ta' ? nm.companion : nm.user) : who(it, nm)) + '</div>';
+        html += '<div class="mg-it-who">' + esc(bub ? (it.kind === 'note' || it.kind === 'ta' ? nm.companion : nm.user) : who(it, nm)) +
+            (bub && it.g && it.quote && it.kind === 'note' ? '<span class="mg-it-term">' + esc(clip(it.quote, 18)) + '</span>' : '') + '</div>';
         if (it.quote && !bub) html += '<div class="mg-it-quote" data-act="flash" data-id="' + esc(it.id) + '">' + esc(clip(it.quote, 140)) + '</div>';
         var drafting = it.pending && it.kind === 'note';   // 还没拆成划线的草稿
         if (it.kind !== 'hl' && !drafting && (trim(it.text) || it.pending)) {
@@ -2866,6 +2867,8 @@
         var html = '<button type="button" class="mg-in-x" data-mgact="shut" aria-label="收起这一条">×</button>';
         html += '<span class="mg-in-who">' + esc(mine ? nm.user : nm.companion) + (it.sum ? ' · 这一场' : '') + '</span>';
         if (showQuote && it.quote) html += '<span class="mg-in-q">' + esc(clip(it.quote, 40)) + '</span>';
+        /* 讲解：开头带上讲的是哪个词。同一段里几条注释叠在一起时，才对得上号 */
+        else if (it.g && it.quote && it.kind === 'note') html += '<span class="mg-in-term">' + esc(clip(it.quote, 18)) + '</span>';
         if (trim(it.text)) html += '<span class="mg-in-say">' + esc(it.text) + '</span>';
         else if (it.pending) html += '<span class="mg-in-say mg-in-dim">正在写…</span>';
         if (it.error) html += '<span class="mg-in-say mg-in-dim">没写成，去页边里再试。</span>';

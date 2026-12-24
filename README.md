@@ -1,6 +1,6 @@
 # 页边（Marginalia）
 
-> SillyTavern 扩展 · v0.10.0 · 更新记录在 [CHANGELOG.md](CHANGELOG.md)
+> SillyTavern 扩展 · v0.10.1 · 更新记录在 [CHANGELOG.md](CHANGELOG.md)
 
 把酒馆里的一篇回复摊开成一页书，你和**陪读人**一段一段往下读。
 

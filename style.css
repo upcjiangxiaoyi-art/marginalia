@@ -346,6 +346,7 @@
 
 #mg_panel .mg-it-note.mg-it-g .mg-it-text { color: var(--mg-green) !important; }
 #mg_panel .mg-it-note.mg-it-g .mg-it-quote { border-left-color: var(--mg-green); }
+#mg_panel .mg-it-term { margin-left: 0.6em; font-weight: 600; color: var(--mg-ink) !important; }
 
 /* 两档的开关 */
 #mg_panel .mg-gear {
@@ -1183,6 +1184,15 @@
 }
 #chat .mes .mg-in-bub.mg-in-me .mg-in-who { color: #6e96c8; }
 #chat .mes .mg-in-bub.mg-in-g .mg-in-who { color: #3aa58f; }
+
+/* 讲解气泡开头的词头：讲的是哪个词 */
+#chat .mes .mg-in-term { font-weight: 600; }
+#chat .mes .mg-in-term::after {
+    content: '｜';
+    margin: 0 0.1em 0 0.15em;
+    font-weight: normal;
+    opacity: 0.4;
+}
 
 #chat .mes .mg-in-q {
     display: block;

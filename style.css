@@ -246,7 +246,11 @@
     -webkit-user-select: text;
 }
 
-#mg_panel .mg-p + .mg-p { margin-top: 0.75em; }
+#mg_panel .mg-p ~ .mg-p { margin-top: 0.75em; }   /* 用 ~：两段之间可能夹着气泡 */
+
+/* 钉在句子下面的小气泡。宽屏有页边栏，不用它；窄屏才显示（见最下面的媒体查询）。 */
+#mg_panel .mg-bub { display: none; }
+#mg_panel .mg-bub-x { display: none; }
 
 #mg_panel .mg-mark {
     font-family: inherit !important;
@@ -974,6 +978,61 @@
         min-height: 0;
         margin-left: 4px;
         padding-left: 12px;
+    }
+
+    /* 手机上批注不排到段尾去：钉在那句话下面，一个小气泡，看完可以叉掉 */
+    #mg_panel .mg-margin .mg-it.has-bub { display: none; }
+
+    #mg_panel .mg-bub {
+        display: block;
+        position: relative;
+        width: fit-content;
+        max-width: 100%;
+        margin: 7px 0 4px 10px;
+        padding: 7px 36px 8px 12px;
+        border: 1px solid var(--mg-line);
+        border-radius: 4px 14px 14px 14px;
+        background: var(--mg-sheet) !important;
+        font-family: var(--mg-sans) !important;
+        user-select: none;
+        -webkit-user-select: none;
+    }
+
+    #mg_panel .mg-bub.mg-it-note,
+    #mg_panel .mg-bub.mg-it-ta { border-left: 2px solid var(--mg-red); }
+
+    #mg_panel .mg-bub.mg-it-me,
+    #mg_panel .mg-bub.mg-it-mine { border-left: 2px solid var(--mg-blue); }
+
+    #mg_panel .mg-bub + .mg-bub { margin-top: 5px; }
+    #mg_panel .mg-bub .mg-it-who { font-size: 11px; }
+
+    #mg_panel .mg-bub .mg-it-text {
+        font-size: calc(var(--mg-fs) - 2.5px);
+        line-height: 1.6;
+        user-select: none;
+        -webkit-user-select: none;
+    }
+
+    #mg_panel .mg-bub .mg-it-tools { margin-top: 2px; }
+
+    #mg_panel .mg-bub-x {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 36px;
+        height: 36px;
+        margin: 0;
+        padding: 0;
+        border: 0 !important;
+        background: transparent !important;
+        color: var(--mg-dim) !important;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
     }
 
     #mg_panel .mg-turn,

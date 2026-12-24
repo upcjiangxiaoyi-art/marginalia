@@ -21,7 +21,7 @@
      * ================================================================ */
 
     /* 改版本时这里和 manifest.json 一起改，CI 会核对。 */
-    var VERSION = '0.5.1';
+    var VERSION = '0.6.0';
 
     var EXT = 'marginalia';
     var PANEL_ID = 'mg_panel';
@@ -820,7 +820,36 @@
 
     /* 把划线范围画进正文。一个自然段一个块，块上记着它在段内的起始偏移——
      * 选区换算偏移量靠的就是「块的偏移 + 块内纯文字长度」，所以块里只许有文字和 <mark>。 */
-    function markSegment(text, ranges) {
+    /* 一条批注钉在正文的哪儿：自己带着划线的，钉在划线末尾；回话钉在它回的那句话的划线末尾。
+     * 只划线没写字的、没有划线的，不钉（返回 null），照旧排在这一段后面。 */
+    function anchorOf(r, it) {
+        if (!it) return null;
+        if (typeof it.s === 'number' && typeof it.e === 'number' && it.e > it.s) {
+            return it.kind === 'hl' ? null : it.e;
+        }
+        if (it.kind === 'ta' && it.re) {
+            for (var i = 0; i < r.items.length; i++) {
+                var o = r.items[i];
+                if (o.id === it.re) return (typeof o.s === 'number' && typeof o.e === 'number' && o.e > o.s) ? o.e : null;
+            }
+        }
+        return null;
+    }
+
+    /* 这一段里钉着的批注，按钉的位置排好（同一处的按写下的先后）。收起来的不在里面。 */
+    function bubblesOf(r, seg) {
+        var out = [];
+        for (var i = 0; i < r.items.length; i++) {
+            var it = r.items[i];
+            if (it.seg !== seg || it.shut) continue;
+            var at = anchorOf(r, it);
+            if (at !== null) out.push({ it: it, at: at, n: i });
+        }
+        out.sort(function (a, b) { return a.at - b.at || a.n - b.n; });
+        return out;
+    }
+
+    function markSegment(text, ranges, afterPara) {
         text = String(text == null ? '' : text);
         var list = (ranges || []).slice().sort(function (a, b) { return a.s - b.s || a.e - b.e; });
         var flat = [], pos = 0, i;
@@ -843,6 +872,7 @@
             }
             inner += esc(text.slice(at, end));
             html += '<div class="mg-p" data-off="' + off + '">' + inner + '</div>';
+            if (afterPara) html += afterPara(off, end, p === paras.length - 1) || '';
             off = end + 1;
         }
         return html;
@@ -1595,11 +1625,14 @@
         return nm.user + ' · 划线';
     }
 
-    function itemHtml(it, nm) {
-        var cls = 'mg-it mg-it-' + it.kind + (it.pending ? ' is-pending' : '') + (it.error ? ' is-error' : '');
+    /* bub：钉在那句话下面的小气泡（窄屏用）。原句就在上面划着，气泡里不再抄一遍；右上角能叉掉。
+     * pinned：排在这一段后面的那一份，窄屏时既然有气泡（或者被叉掉了）就不再显示。 */
+    function itemHtml(it, nm, bub, pinned) {
+        var cls = 'mg-it mg-it-' + it.kind + (it.pending ? ' is-pending' : '') + (it.error ? ' is-error' : '') + (bub ? ' mg-bub' : '') + (pinned ? ' has-bub' : '');
         var html = '<div class="' + cls + '" data-item="' + esc(it.id) + '">';
-        html += '<div class="mg-it-who">' + esc(who(it, nm)) + '</div>';
-        if (it.quote) html += '<div class="mg-it-quote" data-act="flash" data-id="' + esc(it.id) + '">' + esc(clip(it.quote, 140)) + '</div>';
+        if (bub) html += '<button type="button" class="mg-bub-x" data-act="shut" data-id="' + esc(it.id) + '" aria-label="收起这一条">×</button>';
+        html += '<div class="mg-it-who">' + esc(bub ? (it.kind === 'note' || it.kind === 'ta' ? nm.companion : nm.user) : who(it, nm)) + '</div>';
+        if (it.quote && !bub) html += '<div class="mg-it-quote" data-act="flash" data-id="' + esc(it.id) + '">' + esc(clip(it.quote, 140)) + '</div>';
         var drafting = it.pending && it.kind === 'note';   // 还没拆成划线的草稿
         if (it.kind !== 'hl' && !drafting && (trim(it.text) || it.pending)) {
             html += '<div class="mg-it-text">' + esc(it.text) + '</div>';
@@ -1619,9 +1652,16 @@
     function segHtml(r, i, nm) {
         var html = '<div class="mg-seg' + (i === r.cursor ? ' is-cur' : '') + (i === focusSeg ? ' is-focus' : '') + '" data-seg="' + i + '">';
         html += '<div class="mg-seg-main"><div class="mg-seg-no">' + (i + 1) + '</div>';
-        html += '<div class="mg-seg-text" data-seg="' + i + '">' + markSegment(r.segs[i], rangesOf(r, i)) + '</div></div>';
+        var bubs = bubblesOf(r, i);
+        html += '<div class="mg-seg-text" data-seg="' + i + '">' + markSegment(r.segs[i], rangesOf(r, i), !bubs.length ? null : function (off, end, last) {
+            var out = '';
+            for (var b = 0; b < bubs.length; b++) {
+                if ((bubs[b].at > off && bubs[b].at <= end) || (last && bubs[b].at > end)) out += itemHtml(bubs[b].it, nm, true);
+            }
+            return out;
+        }) + '</div></div>';
         html += '<div class="mg-margin">';
-        for (var k = 0; k < r.items.length; k++) if (r.items[k].seg === i) html += itemHtml(r.items[k], nm);
+        for (var k = 0; k < r.items.length; k++) if (r.items[k].seg === i) html += itemHtml(r.items[k], nm, false, anchorOf(r, r.items[k]) !== null);
         if (i !== focusSeg) html += '<button type="button" class="mg-here" data-act="focus" data-seg="' + i + '">在这段边上说</button>';
         html += '</div></div>';
         return html;
@@ -2016,13 +2056,16 @@
     }
 
     function patchItemText(item) {
-        var el = document.querySelector('#' + PANEL_ID + ' [data-item="' + item.id + '"]');
-        if (!el) return;
-        var t = el.querySelector('.mg-it-text');
-        if (!t) { render(); return; }
-        t.textContent = item.text;
-        var w = el.querySelector('.mg-it-wait');
-        if (w && trim(item.text)) w.parentNode.removeChild(w);
+        /* 同一条可能画了两份：钉在句子下面的气泡，和排在段后的那一份 */
+        var els = document.querySelectorAll('#' + PANEL_ID + ' [data-item="' + item.id + '"]');
+        if (!els.length) return;
+        for (var i = 0; i < els.length; i++) {
+            var t = els[i].querySelector('.mg-it-text');
+            if (!t) { render(); return; }
+            t.textContent = item.text;
+            var w = els[i].querySelector('.mg-it-wait');
+            if (w && trim(item.text)) w.parentNode.removeChild(w);
+        }
     }
 
     function scrollToSeg(i) {
@@ -2054,6 +2097,7 @@
         }
         if (node === host) {   // 端点落在段落之间（比如三击选中）
             var kid = host.children[offset];
+            while (kid && !(kid.classList && kid.classList.contains('mg-p'))) kid = kid.nextElementSibling;   // 段落之间可能夹着气泡
             return kid ? (parseInt(kid.getAttribute('data-off'), 10) || 0) : text.length;
         }
         return null;
@@ -2088,9 +2132,11 @@
     }
 
     function flashItem(id) {
-        var el = document.querySelector('#' + PANEL_ID + ' [data-item="' + id + '"]');
+        /* 画了两份的，闪看得见的那一份 */
+        var els = document.querySelectorAll('#' + PANEL_ID + ' [data-item="' + id + '"]'), el = null;
+        for (var i = 0; i < els.length && !el; i++) if (els[i].offsetParent !== null) el = els[i];
         if (!el) return;
-        try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { }
+        try { el.scrollIntoView({ block: el.classList.contains('mg-bub') ? 'nearest' : 'center', behavior: 'smooth' }); } catch (e) { }
         el.classList.remove('is-flash');
         void el.offsetWidth;
         el.classList.add('is-flash');
@@ -2163,6 +2209,11 @@
             }
         },
         regen: function ($el) { var it = cur && findItem(cur, $el.attr('data-id')); if (it) regen(cur, it); },
+        shut: function ($el) {
+            var it = cur && findItem(cur, $el.attr('data-id'));
+            if (!it) return;
+            it.shut = true; touch(cur); render();
+        },
         del: function ($el) {
             if (!cur) return;
             if (dropItem(cur, $el.attr('data-id'))) { touch(cur); render(); }
@@ -2377,7 +2428,16 @@
             if (ev.type === 'mousedown') ev.preventDefault();
         });
 
-        $p.on('click', '.mg-mark', function () { flashItem($(this).attr('data-id')); });
+        $p.on('click', '.mg-mark', function () {
+            var id = $(this).attr('data-id'), it = cur && findItem(cur, id), opened = false;
+            /* 叉掉过的气泡，点一下那句划线就回来：它自己，和接在它后面的回话 */
+            for (var i = 0; cur && it && i < cur.items.length; i++) {
+                var o = cur.items[i];
+                if ((o === it || o.re === id) && o.shut) { delete o.shut; opened = true; }
+            }
+            if (opened) { touch(cur); render(); }
+            flashItem(id);
+        });
 
         $p.on('input', '#mg_input', growInput);
         $p.on('keydown', '#mg_input', function (ev) {
@@ -2554,7 +2614,7 @@
         /* 测试口：纯函数直接拿去跑，不需要酒馆。 */
         module.exports = {
             VERSION: VERSION, DEFAULT_PROMPTS: DEFAULT_PROMPTS,
-            filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
+            anchorOf: anchorOf, bubblesOf: bubblesOf, filterModels: filterModels, presetOf: presetOf, presetDirty: presetDirty, presetSave: presetSave, presetApply: presetApply, presetDelete: presetDelete, presetNameGuess: presetNameGuess,
             summaryTagNames: summaryTagNames, summaryOf: summaryOf, buildRecap: buildRecap, pickLoreEntries: pickLoreEntries, buildLore: buildLore,
             locateQuote: locateQuote, parseMarks: parseMarks, noteFormat: noteFormat, DEFAULT_PERSONA: DEFAULT_PERSONA, OLD_PERSONAS: OLD_PERSONAS,
             cleanBody: cleanBody, detectTags: detectTags, tagList: tagList, splitSegments: splitSegments, textKey: textKey, titleOf: titleOf,

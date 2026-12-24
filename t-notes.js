@@ -87,5 +87,32 @@ var s = m.fillDefaults({ companion: '哥哥', api: { url: 'https://a' }, auto_no
 eq([s.companion, s.api.url, s.auto_note], ['哥哥', 'https://a', false], '补缺：已经填的不动（false 也不动）');
 eq([s.api.max_tokens, s.seg_size, s.prompts.note], [1000, 400, ''], '补缺：没有的补上默认');
 
+// ---- 批注钉在那句话下面 ----
+var rb = { segs: ['第一句。\n第二句在这里。\n第三句。', '另一段。'], cursor: 1, items: [
+  { id: 'a', seg: 0, kind: 'note', text: '好', quote: '第三句', s: 12, e: 15 },
+  { id: 'b', seg: 0, kind: 'hl', quote: '第一句', s: 0, e: 3 },
+  { id: 'c', seg: 0, kind: 'me', text: '这是谁？', quote: '第二句', s: 5, e: 8 },
+  { id: 'd', seg: 0, kind: 'ta', text: '我猜是他。', re: 'c' },
+  { id: 'e', seg: 0, kind: 'note', text: '没划线的一句感想' },
+  { id: 'f', seg: 0, kind: 'ta', text: '回一句没带引文的', re: 'g' },
+  { id: 'g', seg: 0, kind: 'me', text: '随口问的' },
+  { id: 'h', seg: 0, kind: 'mine', text: '我自己批的', quote: '第二句在', s: 5, e: 9 },
+  { id: 'i', seg: 1, kind: 'note', text: '另一段的', quote: '另一段', s: 0, e: 3 }
+] };
+function at(id) { return m.anchorOf(rb, rb.items.filter(function (x) { return x.id === id; })[0]); }
+eq([at('a'), at('c'), at('h')], [15, 8, 9], '钉：带划线的批注、问话、自己的批注，钉在划线末尾');
+eq(at('d'), 8, '钉：回话跟着它回的那句问话');
+eq([at('b'), at('e'), at('f'), at('g')], [null, null, null, null], '钉：只划线没写字的、没划线的、回的是没划线的话——都不钉');
+eq(m.bubblesOf(rb, 0).map(function (b) { return b.it.id; }), ['c', 'd', 'h', 'a'], '钉：按正文里的先后排，问话后面紧跟着回话');
+eq(m.bubblesOf(rb, 1).map(function (b) { return b.it.id; }), ['i'], '钉：各段只管各段的');
+rb.items[2].shut = true;
+eq(m.bubblesOf(rb, 0).map(function (b) { return b.it.id; }), ['d', 'h', 'a'], '钉：叉掉的那条不画，别的照旧');
+delete rb.items[2].shut;
+var seen = [];
+var htmlB = m.markSegment(rb.segs[0], [], function (off, end, last) { seen.push([off, end, last]); return '<i>' + off + '</i>'; });
+eq(seen, [[0, 4, false], [5, 12, false], [13, 17, true]], '钉：每个自然段后面问一次要不要插东西，带着这一段的起止');
+eq(htmlB, '<div class="mg-p" data-off="0">第一句。</div><i>0</i><div class="mg-p" data-off="5">第二句在这里。</div><i>5</i><div class="mg-p" data-off="13">第三句。</div><i>13</i>', '钉：插在那一段后面，段落自己的偏移不变');
+eq(m.markSegment('甲\n乙', []), '<div class="mg-p" data-off="0">甲</div><div class="mg-p" data-off="2">乙</div>', '钉：不传就和原来一样');
+
 console.log(fails ? ('\n' + fails + ' 项没过') : '\n全部通过');
 process.exit(fails ? 1 : 0);
